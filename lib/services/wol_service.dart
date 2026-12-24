@@ -133,13 +133,23 @@ class WolService {
   /// Three outcomes, because they need different handling:
   /// - [backend] current: `stat` answered; etherwake/wakeonlan say which
   ///   utilities are installed.
-  /// - [backend] legacy: the `luci.wol` object definitively does not
-  ///   exist, so this is an older build and the legacy path applies.
-  /// - [backend] unknown: the probe failed transiently (timeout, denied,
+  /// - [backend] legacy: the `luci.wol` object does not exist, or the
+  ///   probe was denied. Denial has to count as legacy: the LuCI proxy
+  ///   checks session permissions before it looks up the requested
+  ///   object, and the legacy ACL grants no `luci.wol.stat`, so on an
+  ///   older build the probe is denied precisely because the current
+  ///   backend is not there. Treating that as unknown would block the
+  ///   permitted legacy execution entirely. On a current build the stock
+  ///   ACL grants `stat` and `exec` together and does not grant legacy
+  ///   `file.exec`, so a denied probe there leads to a legacy attempt
+  ///   that is refused and reported as failure - it cannot send without
+  ///   the saved target's settings. Only a hand-written ACL granting
+  ///   legacy exec while denying `stat` on a current build could blur
+  ///   that, and no stock layout does.
+  /// - [backend] unknown: the probe failed transiently (timeout,
   ///   malformed reply). That says nothing about which backend the router
-  ///   has, so the wake must fail rather than fall through to the legacy
-  ///   path - on a current build that path is refused, or sends without
-  ///   the saved target's settings. The next tap probes again.
+  ///   has, so the wake must fail rather than guess. The next tap probes
+  ///   again.
   Future<({_WolBackend backend, bool etherwake, bool wakeonlan})> _currentStat(
     RouterSession session,
   ) async {
@@ -167,7 +177,7 @@ class WolService {
         wakeonlan: data['wakeonlan'] == true,
       );
     } on RpcException catch (e) {
-      if (e.isUnavailable) {
+      if (e.isUnavailable || e.isAccessDenied) {
         return (
           backend: _WolBackend.legacy,
           etherwake: false,

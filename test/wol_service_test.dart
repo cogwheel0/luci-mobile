@@ -279,7 +279,30 @@ void main() {
     expect(api.sentObject, isNull);
   });
 
-  test('a denied stat fails instead of using legacy', () async {
+  // On a legacy build the LuCI proxy denies the stat probe before it
+  // ever looks up the object, because the legacy ACL grants no
+  // luci.wol.stat. That denial must select the legacy path, not fail
+  // the wake: it is what a 24.10 router answers every time.
+  test('a denied stat probe uses the legacy path', () async {
+    final api = _ConfigApi()
+      ..statError = const RpcException(
+        object: 'luci.wol',
+        method: 'stat',
+        detail: 'Access denied',
+      )
+      ..etherwake = {
+        'setup': {'.type': 'etherwake', 'interface': 'br-lan'},
+      };
+
+    expect(await WolService(api).wake(session, 'aa:bb:cc:dd:ee:ff'), isTrue);
+    expect(api.sentObject, 'file');
+    expect(api.sentParams, ['-D', '-i', 'br-lan', 'aa:bb:cc:dd:ee:ff']);
+  });
+
+  // The same denial on a current build leads to a legacy attempt the
+  // stock ACL refuses, so the wake still reports failure rather than
+  // sending without the saved target's settings.
+  test('a denied stat with refused legacy exec fails', () async {
     final api = _ConfigApi()
       ..statError = const RpcException(
         object: 'luci.wol',
@@ -288,10 +311,13 @@ void main() {
       )
       ..etherwake = {
         'setup': {'.type': 'etherwake', 'interface': 'br-lan'},
-      };
+      }
+      ..execReply = [
+        0,
+        {'code': 1, 'stderr': 'permission denied'},
+      ];
 
     expect(await WolService(api).wake(session, 'aa:bb:cc:dd:ee:ff'), isFalse);
-    expect(api.sentObject, isNull);
   });
 
   // One timeout must not send every later wake on the wrong interface.
