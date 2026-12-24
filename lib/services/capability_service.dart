@@ -41,10 +41,13 @@ class CapabilityService {
     'nlbwmon',
     'upnpd',
     'openvpn',
-    // `luci-app-wol` ships this; without it in the list the wake control
-    // stays gated off on a router that can in fact wake devices, because
-    // `uci.configs` is denied on a stock box and this list is the only
-    // other way the probe learns what is installed.
+    // `luci-app-wol` changed its config name in OpenWrt 25.12: current
+    // builds ship `luci-wol`, while 24.10 and older ship `etherwake`.
+    // Without both in the list the wake control stays gated off on a
+    // router that can in fact wake devices, because `uci.configs` is
+    // denied on a stock box and this list is the only other way the
+    // probe learns what is installed.
+    'luci-wol',
     'etherwake',
   ];
 

@@ -22,7 +22,7 @@ final clientAliasStoreProvider = Provider<ClientAliasStore>(
 );
 
 /// One [WolService] per API service, so what it learns about the router's
-/// etherwake config is kept between wakes.
+/// Wake-on-LAN backend is kept between wakes.
 final wolServiceProvider = Provider<WolService?>((ref) {
   final api = ref.watch(apiServiceProvider);
   return api == null ? null : WolService(api);

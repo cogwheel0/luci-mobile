@@ -84,6 +84,28 @@ void main() {
       expect(caps.of(RouterFeature.trafficAccounting).available, isTrue);
     });
 
+    // OpenWrt 25.12 renamed luci-app-wol's config from `etherwake` to
+    // `luci-wol`; either layout means the package is installed.
+    test('wake on LAN accepts current and legacy wol configs', () {
+      expect(
+        _stock(configs: const {'luci-wol'})
+            .of(RouterFeature.wakeOnLan)
+            .available,
+        isTrue,
+      );
+      expect(
+        _stock(configs: const {'etherwake'})
+            .of(RouterFeature.wakeOnLan)
+            .available,
+        isTrue,
+      );
+
+      final missing = _stock().of(RouterFeature.wakeOnLan);
+      expect(missing.available, isFalse);
+      expect(missing.reason, UnavailableReason.missingPackage);
+      expect(missing.requiredPackage, 'luci-app-wol');
+    });
+
     // A dumb AP has no dhcp config; reservations must hide rather than error.
     test('a router without a dhcp config cannot do reservations', () {
       final caps = _stock(configs: const {'network', 'wireless', 'system'});
