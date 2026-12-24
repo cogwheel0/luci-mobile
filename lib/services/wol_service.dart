@@ -90,35 +90,16 @@ class WolService {
     }
   }
 
-  /// What identifies one login session for caching: reconnecting, switching
-  /// address or scheme, or re-authenticating all produce a different key,
-  /// so nothing learned from an earlier session is trusted after the router
-  /// may have changed underneath it.
-  static ({
-    String routerId,
-    String ipAddress,
-    String sysauth,
-    bool useHttps,
-    int token,
-  })
-  _sessionKey(RouterSession session) => (
-    routerId: session.routerId,
-    ipAddress: session.ipAddress,
-    sysauth: session.sysauth,
-    useHttps: session.useHttps,
-    token: session.token,
-  );
+  /// What identifies one login session for caching: the router and the
+  /// session token, which changes on reconnect, re-login, logout and
+  /// router switch, so nothing learned from an earlier session is trusted
+  /// after the router may have changed underneath it. Deliberately not
+  /// the sysauth credential itself: this cache can outlive the login, and
+  /// it has no business retaining a credential past logout.
+  static ({String routerId, int token}) _sessionKey(RouterSession session) =>
+      (routerId: session.routerId, token: session.token);
 
-  final Map<
-    ({
-      String routerId,
-      String ipAddress,
-      String sysauth,
-      bool useHttps,
-      int token,
-    }),
-    ({String? value})
-  >
+  final Map<({String routerId, int token}), ({String? value})>
   _interfaceBySession = {};
 
   /// Which backend a wake should use, from probing `luci.wol stat`.

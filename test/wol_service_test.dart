@@ -10,6 +10,7 @@ class _ConfigApi extends MockApiService {
   Map<String, dynamic>? etherwake;
   Map<String, dynamic>? luciWol;
   Object? execReply;
+  Object? execError;
   Object readError = Exception('timeout');
 
   /// Current-layout routers answer `luci.wol stat`; legacy routers do not
@@ -63,6 +64,7 @@ class _ConfigApi extends MockApiService {
 
     sentObject = object;
     sentMethod = method;
+    if (execError != null) throw execError!;
     sentCommand = (params?['name'] ?? params?['command']) as String?;
     final args = params?['args'] ?? params?['params'];
     sentParams = (args as List).cast<String>();
@@ -302,7 +304,7 @@ void main() {
   // The same denial on a current build leads to a legacy attempt the
   // stock ACL refuses, so the wake still reports failure rather than
   // sending without the saved target's settings.
-  test('a denied stat with refused legacy exec fails', () async {
+  test('a denied stat with legacy exec exit failure fails', () async {
     final api = _ConfigApi()
       ..statError = const RpcException(
         object: 'luci.wol',
@@ -318,6 +320,29 @@ void main() {
       ];
 
     expect(await WolService(api).wake(session, 'aa:bb:cc:dd:ee:ff'), isFalse);
+  });
+
+  // An RPC-level refusal of the legacy exec itself - the ACL denying
+  // file.exec, as a current build does - is a failed wake, not an
+  // exception escaping past the documented false.
+  test('an RPC refusal of legacy exec fails the wake', () async {
+    final api = _ConfigApi()
+      ..statError = const RpcException(
+        object: 'luci.wol',
+        method: 'stat',
+        detail: 'Access denied',
+      )
+      ..etherwake = {
+        'setup': {'.type': 'etherwake', 'interface': 'br-lan'},
+      }
+      ..execError = const RpcException(
+        object: 'file',
+        method: 'exec',
+        detail: 'Access denied',
+      );
+
+    expect(await WolService(api).wake(session, 'aa:bb:cc:dd:ee:ff'), isFalse);
+    expect(api.sentObject, 'file');
   });
 
   // One timeout must not send every later wake on the wrong interface.
