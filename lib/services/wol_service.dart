@@ -53,28 +53,33 @@ class WolService {
   /// a DSA or swconfig router is the switch conduit, not the LAN bridge, so
   /// the frame never reaches a port. Null when the config cannot be read.
   ///
-  /// Read once per router and kept: the config does not change between
+  /// Read once per session and kept: the config does not change between
   /// wakes, and a router without the legacy package has no config to read
-  /// at all, which is not worth a failed round trip on every tap.
+  /// at all, which is not worth a failed round trip on every tap. The cache
+  /// is keyed by the session, not just the router, so reconnecting after a
+  /// router upgrade or rollback asks again instead of trusting what an
+  /// earlier session learned.
   ///
   /// Only an answer is kept. A read that failed - a timeout, a session that
   /// had just expired - is forgotten, so the next wake asks again rather
   /// than sending on the wrong interface for the rest of the session.
   Future<String?> configuredInterface(RouterSession session) async {
-    final cached = _interfaceByRouter[session.routerId];
+    final key = _sessionKey(session);
+    final cached = _interfaceBySession[key];
     if (cached != null) return cached.value;
     try {
       final values = await uciConfigValues(_api, session, 'etherwake');
       final found = uciSections(values, 'etherwake')
           .map((e) => uciText(e.value['interface']))
           .firstWhere((iface) => iface != null, orElse: () => null);
-      _interfaceByRouter[session.routerId] = (value: found);
+      _interfaceBySession[key] = (value: found);
       return found;
     } on RpcException catch (e) {
       // No config at all is an answer - the legacy package layout is not
-      // installed - and is kept; only a failure to ask is forgotten.
+      // installed - and is kept for this session; only a failure to ask is
+      // forgotten.
       if (e.isNotFound) {
-        _interfaceByRouter[session.routerId] = (value: null);
+        _interfaceBySession[key] = (value: null);
       } else {
         Logger.info('Could not read the etherwake config: $e');
       }
@@ -85,20 +90,66 @@ class WolService {
     }
   }
 
-  final Map<String, ({String? value})> _interfaceByRouter = {};
-  final Map<String, ({bool etherwake, bool wakeonlan})?> _statByRouter = {};
+  /// What identifies one login session for caching: reconnecting, switching
+  /// address or scheme, or re-authenticating all produce a different key,
+  /// so nothing learned from an earlier session is trusted after the router
+  /// may have changed underneath it.
+  static ({
+    String routerId,
+    String ipAddress,
+    String sysauth,
+    bool useHttps,
+    int token,
+  })
+  _sessionKey(RouterSession session) => (
+    routerId: session.routerId,
+    ipAddress: session.ipAddress,
+    sysauth: session.sysauth,
+    useHttps: session.useHttps,
+    token: session.token,
+  );
+
+  final Map<
+    ({
+      String routerId,
+      String ipAddress,
+      String sysauth,
+      bool useHttps,
+      int token,
+    }),
+    ({String? value})
+  >
+  _interfaceBySession = {};
+
+  /// Sessions where `luci.wol` proved absent, so the legacy path is used
+  /// without re-probing on every tap. Scoped to the session for the same
+  /// reason as [_interfaceBySession]: after a reconnect the router may have
+  /// been upgraded to a build that has the current backend.
+  final Set<
+    ({
+      String routerId,
+      String ipAddress,
+      String sysauth,
+      bool useHttps,
+      int token,
+    })
+  >
+  _legacySessions = {};
 
   /// Which wake utilities the current `luci.wol` RPC reports, or null when
   /// that RPC object is not available and the legacy path should be used.
   ///
-  /// A definitive unavailable answer is cached. A transient failure is not,
-  /// so the next wake can discover the current backend again.
+  /// Asked on every wake rather than cached: utilities can be installed or
+  /// removed, and the configured executable can change, between taps, and a
+  /// stale answer would keep overriding the router's current state until
+  /// the app restarted. Only a definitive "object absent" answer is kept,
+  /// and only for this session (see [_legacySessions]). A transient failure
+  /// is not kept, so the next wake can discover the current backend again.
   Future<({bool etherwake, bool wakeonlan})?> _currentStat(
     RouterSession session,
   ) async {
-    if (_statByRouter.containsKey(session.routerId)) {
-      return _statByRouter[session.routerId];
-    }
+    final key = _sessionKey(session);
+    if (_legacySessions.contains(key)) return null;
 
     try {
       final result = await _api.call(
@@ -111,15 +162,13 @@ class WolService {
       final data = _resultData(result);
       if (data is! Map) return null;
 
-      final stat = (
+      return (
         etherwake: data['etherwake'] == true,
         wakeonlan: data['wakeonlan'] == true,
       );
-      _statByRouter[session.routerId] = stat;
-      return stat;
     } on RpcException catch (e) {
       if (e.isUnavailable) {
-        _statByRouter[session.routerId] = null;
+        _legacySessions.add(key);
       } else {
         Logger.info('Could not read luci.wol stat: $e');
       }
@@ -131,10 +180,18 @@ class WolService {
   }
 
   /// The saved current-layout target for [mac], plus the configured default
-  /// executable. Reading the config is best-effort: the package depends on
-  /// etherwake, and `br-lan` is the useful default for a LAN client even
-  /// when no target has been saved in web LuCI.
-  Future<({Map<String, dynamic>? target, String? executable})> _currentConfig(
+  /// executable.
+  ///
+  /// Null when the config could not be read: that is not proof that no
+  /// target is saved, and waking with the unsaved-target defaults instead
+  /// could send on the wrong interface, broadcast when the saved target
+  /// says not to, or omit its SecureOn password - then report success for
+  /// a host that never woke. The caller fails the wake instead, and the
+  /// next tap re-reads the config.
+  ///
+  /// A config that does not exist at all is different: no target can be
+  /// saved in it, so the defaults are the honest answer and are returned.
+  Future<({Map<String, dynamic>? target, String? executable})?> _currentConfig(
     RouterSession session,
     String mac,
   ) async {
@@ -154,9 +211,13 @@ class WolService {
           ? uciText(defaults['executable'])
           : null;
       return (target: target, executable: executable);
+    } on RpcException catch (e) {
+      if (e.isNotFound) return (target: null, executable: null);
+      Logger.info('Could not read the luci-wol config: $e');
+      return null;
     } catch (e) {
       Logger.info('Could not read the luci-wol config: $e');
-      return (target: null, executable: null);
+      return null;
     }
   }
 
@@ -169,6 +230,10 @@ class WolService {
     if (!stat.etherwake && !stat.wakeonlan) return false;
 
     final config = await _currentConfig(session, mac);
+    // An unreadable config fails the wake rather than substituting the
+    // unsaved-target defaults for a target that may be saved with its own
+    // interface, broadcast setting or SecureOn password.
+    if (config == null) return false;
     var binary = config.executable;
     if (binary != etherwake && binary != wakeonlan) binary = null;
     if (binary == etherwake && !stat.etherwake) binary = wakeonlan;
@@ -176,6 +241,13 @@ class WolService {
     binary ??= stat.etherwake ? etherwake : wakeonlan;
 
     final target = config.target;
+    // wakeonlan takes only the MAC here: unlike etherwake it has no
+    // interface, broadcast or SecureOn password options to convey, so a
+    // caller-supplied [device], the saved target's broadcast flag and its
+    // password are all dropped on that path. That matches web LuCI, which
+    // likewise sends wakeonlan the MAC alone and notes the other options
+    // do not apply to it. A target that needs any of them must use
+    // etherwake as the configured executable.
     final args = binary == etherwake
         ? argsFor(
             mac,
@@ -250,7 +322,11 @@ class WolService {
   /// Returns false when the router refused or the MAC is unusable.
   ///
   /// [device] overrides the interface from the saved target or legacy
-  /// config when the caller knows which LAN segment the device is on.
+  /// config when the caller knows which LAN segment the device is on. It
+  /// only takes effect on the etherwake paths: when the router's configured
+  /// executable is wakeonlan, the MAC is sent alone and [device] - like the
+  /// saved broadcast flag and SecureOn password - is not conveyed, matching
+  /// web LuCI's handling of that utility.
   Future<bool> wake(RouterSession session, String mac, {String? device}) async {
     final normalised = normaliseMac(mac);
     if (normalised == null) return false;

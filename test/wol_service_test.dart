@@ -143,6 +143,51 @@ void main() {
       expect(await WolService(api).wake(session, 'aa:bb:cc:dd:ee:ff'), isFalse);
       expect(api.sentObject, isNull);
     });
+
+    // Utility availability is re-asked on every wake: installing wakeonlan
+    // (and configuring it as the executable) between taps must take effect
+    // without restarting the app.
+    test('utility availability is refreshed on each wake', () async {
+      final api = _ConfigApi()
+        ..stat = {'etherwake': true, 'wakeonlan': false}
+        ..luciWol = {
+          'defaults': {'.type': 'wol', 'executable': '/usr/bin/wakeonlan'},
+        };
+      final wol = WolService(api);
+
+      await wol.wake(session, 'aa:bb:cc:dd:ee:ff');
+      expect(api.sentCommand, '/usr/bin/etherwake');
+
+      api.stat = {'etherwake': true, 'wakeonlan': true};
+      await wol.wake(session, 'aa:bb:cc:dd:ee:ff');
+      expect(api.sentCommand, '/usr/bin/wakeonlan');
+      expect(api.statCalls, 2);
+    });
+
+    // A failed config read is not proof that no target is saved: waking
+    // with the unsaved defaults could omit a saved SecureOn password or
+    // interface and still report success.
+    test('an unreadable luci-wol config fails the wake', () async {
+      final api = _ConfigApi()..stat = {'etherwake': true, 'wakeonlan': false};
+
+      expect(await WolService(api).wake(session, 'aa:bb:cc:dd:ee:ff'), isFalse);
+      expect(api.sentObject, isNull);
+    });
+
+    // A config that does not exist cannot hold a saved target, so the
+    // unsaved-target defaults still apply.
+    test('a missing luci-wol config still uses the defaults', () async {
+      final api = _ConfigApi()
+        ..stat = {'etherwake': true, 'wakeonlan': false}
+        ..readError = const RpcException(
+          object: 'uci',
+          method: 'get',
+          status: 4,
+        );
+
+      expect(await WolService(api).wake(session, 'aa:bb:cc:dd:ee:ff'), isTrue);
+      expect(api.sentParams, ['-D', '-i', 'br-lan', '-b', 'aa:bb:cc:dd:ee:ff']);
+    });
   });
 
   // Without `-i`, etherwake sends on eth0 - the switch conduit on a DSA
@@ -192,6 +237,38 @@ void main() {
 
     expect(api.reads, 1);
     expect(api.sentParams, ['-D', 'aa:bb:cc:dd:ee:ff']);
+  });
+
+  // "No luci.wol object" is remembered only for the session that learned
+  // it: reconnecting after a router upgrade must discover the current
+  // backend instead of staying on the legacy path until the app restarts.
+  test('cached RPC absence does not survive a new session', () async {
+    final api = _ConfigApi()
+      ..etherwake = {
+        'setup': {'.type': 'etherwake', 'interface': 'br-lan'},
+      };
+    final wol = WolService(api);
+
+    await wol.wake(session, 'aa:bb:cc:dd:ee:ff');
+    expect(api.sentObject, 'file');
+    await wol.wake(session, 'aa:bb:cc:dd:ee:ff');
+    expect(api.statCalls, 1);
+
+    api
+      ..stat = {'etherwake': true, 'wakeonlan': false}
+      ..luciWol = {
+        'defaults': {'.type': 'wol'},
+      };
+    const reconnected = RouterSession(
+      routerId: 'r1',
+      ipAddress: '192.168.1.1',
+      sysauth: 'sid2',
+      useHttps: false,
+      token: 2,
+    );
+    await wol.wake(reconnected, 'aa:bb:cc:dd:ee:ff');
+    expect(api.sentObject, 'luci.wol');
+    expect(api.statCalls, 2);
   });
 
   // One timeout must not send every later wake on the wrong interface.
