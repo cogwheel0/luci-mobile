@@ -235,15 +235,24 @@ void main() {
           object: 'uci',
           method: 'configs',
           status: 6,
-        );
+        )
+        ..presentConfigs = const {
+          'dhcp',
+          'firewall',
+          'network',
+          'wireless',
+          'luci-wol',
+        };
 
       final caps = await build(api).probe(_session);
 
       expect(caps.probeFailed, isFalse);
       expect(caps.uciConfigs, contains('dhcp'));
       expect(caps.uciConfigs, contains('firewall'));
+      expect(caps.uciConfigs, contains('luci-wol'));
       expect(caps.of(RouterFeature.dhcpReservations).available, isTrue);
       expect(caps.of(RouterFeature.clientBlocking).available, isTrue);
+      expect(caps.of(RouterFeature.wakeOnLan).available, isTrue);
       // The mock has no sqm config, so that one is still correctly absent.
       expect(
         caps.of(RouterFeature.sqm).reason,
@@ -319,6 +328,7 @@ void main() {
       expect(caps.of(RouterFeature.adblock).available, isTrue);
       expect(caps.of(RouterFeature.upnp).available, isTrue);
       expect(caps.of(RouterFeature.trafficAccounting).available, isTrue);
+      expect(caps.of(RouterFeature.wakeOnLan).available, isTrue);
       // ...but one is deliberately absent, so the "install this" path is
       // demoed too.
       expect(

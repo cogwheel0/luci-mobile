@@ -269,9 +269,14 @@ class RouterCapabilities {
         return _requireUbus('rc', const ['init']);
 
       case RouterFeature.wakeOnLan:
-        // `luci-app-wol` is what grants `file.exec` on the etherwake path;
-        // the `etherwake` binary alone is not reachable over rpcd.
-        return _requireConfig('etherwake', 'luci-app-wol');
+        // Current `luci-app-wol` ships the `luci-wol` config and grants
+        // access through its `luci.wol` RPC object. Older builds ship
+        // `etherwake` and grant `file.exec` on the etherwake path. The
+        // binary alone is not reachable over rpcd in either layout.
+        return _requireAnyConfig(const [
+          'luci-wol',
+          'etherwake',
+        ], 'luci-app-wol');
 
       case RouterFeature.systemSettings:
         // `system` is part of the base install, so the only real question is
@@ -310,6 +315,16 @@ class RouterCapabilities {
       );
     }
     if (write) return _requireUbus('uci', const ['set']);
+    return const FeatureAvailability.available();
+  }
+
+  FeatureAvailability _requireAnyConfig(List<String> configs, String package) {
+    if (!configs.any(uciConfigs.contains)) {
+      return FeatureAvailability.unavailable(
+        UnavailableReason.missingPackage,
+        requiredPackage: package,
+      );
+    }
     return const FeatureAvailability.available();
   }
 

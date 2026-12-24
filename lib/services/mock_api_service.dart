@@ -884,6 +884,18 @@ class MockApiService implements IApiService {
           },
         ];
 
+      case 'luci.wol.stat':
+        return [
+          0,
+          {'etherwake': true, 'wakeonlan': false},
+        ];
+
+      case 'luci.wol.exec':
+        return [
+          0,
+          {'stdout': 'sent', 'stderr': '', 'code': 0},
+        ];
+
       case 'system.exec':
         // System execution results
         return [
@@ -1378,6 +1390,7 @@ class MockApiService implements IApiService {
       'dropbear',
       'firewall',
       'luci',
+      'luci-wol',
       'network',
       'nlbwmon',
       'rpcd',
