@@ -239,10 +239,10 @@ void main() {
     expect(api.sentParams, ['-D', 'aa:bb:cc:dd:ee:ff']);
   });
 
-  // "No luci.wol object" is remembered only for the session that learned
-  // it: reconnecting after a router upgrade must discover the current
-  // backend instead of staying on the legacy path until the app restarts.
-  test('cached RPC absence does not survive a new session', () async {
+  // "No luci.wol object" is not remembered either: installing
+  // luci-app-wol mid-session must be discovered by the next wake, without
+  // a re-login or an app restart.
+  test('RPC absence is re-probed on the next wake', () async {
     final api = _ConfigApi()
       ..etherwake = {
         'setup': {'.type': 'etherwake', 'interface': 'br-lan'},
@@ -252,23 +252,46 @@ void main() {
     await wol.wake(session, 'aa:bb:cc:dd:ee:ff');
     expect(api.sentObject, 'file');
     await wol.wake(session, 'aa:bb:cc:dd:ee:ff');
-    expect(api.statCalls, 1);
+    expect(api.statCalls, 2);
 
     api
       ..stat = {'etherwake': true, 'wakeonlan': false}
       ..luciWol = {
         'defaults': {'.type': 'wol'},
       };
-    const reconnected = RouterSession(
-      routerId: 'r1',
-      ipAddress: '192.168.1.1',
-      sysauth: 'sid2',
-      useHttps: false,
-      token: 2,
-    );
-    await wol.wake(reconnected, 'aa:bb:cc:dd:ee:ff');
+    await wol.wake(session, 'aa:bb:cc:dd:ee:ff');
     expect(api.sentObject, 'luci.wol');
-    expect(api.statCalls, 2);
+    expect(api.statCalls, 3);
+  });
+
+  // A transient stat failure says nothing about which backend the router
+  // has. Falling through to legacy file.exec would be refused on a
+  // current build, or send without the saved target's settings; failing
+  // the wake and re-probing on the next tap is the honest answer.
+  test('a transient stat failure fails instead of using legacy', () async {
+    final api = _ConfigApi()
+      ..statError = Exception('timeout')
+      ..etherwake = {
+        'setup': {'.type': 'etherwake', 'interface': 'br-lan'},
+      };
+
+    expect(await WolService(api).wake(session, 'aa:bb:cc:dd:ee:ff'), isFalse);
+    expect(api.sentObject, isNull);
+  });
+
+  test('a denied stat fails instead of using legacy', () async {
+    final api = _ConfigApi()
+      ..statError = const RpcException(
+        object: 'luci.wol',
+        method: 'stat',
+        status: 6,
+      )
+      ..etherwake = {
+        'setup': {'.type': 'etherwake', 'interface': 'br-lan'},
+      };
+
+    expect(await WolService(api).wake(session, 'aa:bb:cc:dd:ee:ff'), isFalse);
+    expect(api.sentObject, isNull);
   });
 
   // One timeout must not send every later wake on the wrong interface.

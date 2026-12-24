@@ -121,36 +121,28 @@ class WolService {
   >
   _interfaceBySession = {};
 
-  /// Sessions where `luci.wol` proved absent, so the legacy path is used
-  /// without re-probing on every tap. Scoped to the session for the same
-  /// reason as [_interfaceBySession]: after a reconnect the router may have
-  /// been upgraded to a build that has the current backend.
-  final Set<
-    ({
-      String routerId,
-      String ipAddress,
-      String sysauth,
-      bool useHttps,
-      int token,
-    })
-  >
-  _legacySessions = {};
-
-  /// Which wake utilities the current `luci.wol` RPC reports, or null when
-  /// that RPC object is not available and the legacy path should be used.
+  /// Which backend a wake should use, from probing `luci.wol stat`.
   ///
-  /// Asked on every wake rather than cached: utilities can be installed or
-  /// removed, and the configured executable can change, between taps, and a
-  /// stale answer would keep overriding the router's current state until
-  /// the app restarted. Only a definitive "object absent" answer is kept,
-  /// and only for this session (see [_legacySessions]). A transient failure
-  /// is not kept, so the next wake can discover the current backend again.
-  Future<({bool etherwake, bool wakeonlan})?> _currentStat(
+  /// Asked on every wake rather than cached - including the "object
+  /// absent" answer: utilities and the package itself can be installed or
+  /// removed between taps, even within one login session, and a stale
+  /// answer would keep overriding the router's current state until the
+  /// app restarted or the user re-authenticated. The cost is one extra
+  /// RPC per wake on routers without the current backend.
+  ///
+  /// Three outcomes, because they need different handling:
+  /// - [backend] current: `stat` answered; etherwake/wakeonlan say which
+  ///   utilities are installed.
+  /// - [backend] legacy: the `luci.wol` object definitively does not
+  ///   exist, so this is an older build and the legacy path applies.
+  /// - [backend] unknown: the probe failed transiently (timeout, denied,
+  ///   malformed reply). That says nothing about which backend the router
+  ///   has, so the wake must fail rather than fall through to the legacy
+  ///   path - on a current build that path is refused, or sends without
+  ///   the saved target's settings. The next tap probes again.
+  Future<({_WolBackend backend, bool etherwake, bool wakeonlan})> _currentStat(
     RouterSession session,
   ) async {
-    final key = _sessionKey(session);
-    if (_legacySessions.contains(key)) return null;
-
     try {
       final result = await _api.call(
         session.ipAddress,
@@ -160,22 +152,33 @@ class WolService {
         method: 'stat',
       );
       final data = _resultData(result);
-      if (data is! Map) return null;
+      if (data is! Map) {
+        Logger.info('luci.wol stat returned no usable answer');
+        return (
+          backend: _WolBackend.unknown,
+          etherwake: false,
+          wakeonlan: false,
+        );
+      }
 
       return (
+        backend: _WolBackend.current,
         etherwake: data['etherwake'] == true,
         wakeonlan: data['wakeonlan'] == true,
       );
     } on RpcException catch (e) {
       if (e.isUnavailable) {
-        _legacySessions.add(key);
-      } else {
-        Logger.info('Could not read luci.wol stat: $e');
+        return (
+          backend: _WolBackend.legacy,
+          etherwake: false,
+          wakeonlan: false,
+        );
       }
-      return null;
+      Logger.info('Could not read luci.wol stat: $e');
+      return (backend: _WolBackend.unknown, etherwake: false, wakeonlan: false);
     } catch (e) {
       Logger.info('Could not read luci.wol stat: $e');
-      return null;
+      return (backend: _WolBackend.unknown, etherwake: false, wakeonlan: false);
     }
   }
 
@@ -332,9 +335,21 @@ class WolService {
     if (normalised == null) return false;
 
     final stat = await _currentStat(session);
-    if (stat != null) {
-      return _wakeCurrent(session, normalised, stat: stat, device: device);
-    }
-    return _wakeLegacy(session, normalised, device: device);
+    return switch (stat.backend) {
+      _WolBackend.current => _wakeCurrent(
+        session,
+        normalised,
+        stat: (etherwake: stat.etherwake, wakeonlan: stat.wakeonlan),
+        device: device,
+      ),
+      _WolBackend.legacy => _wakeLegacy(session, normalised, device: device),
+      // The probe could not tell which backend this router has. Failing
+      // is honest; guessing legacy could send without the saved target's
+      // settings or report a refusal as the whole story.
+      _WolBackend.unknown => false,
+    };
   }
 }
+
+/// Which Wake-on-LAN backend a router has, as far as one probe could tell.
+enum _WolBackend { current, legacy, unknown }
