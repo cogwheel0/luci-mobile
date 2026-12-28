@@ -1,39 +1,44 @@
 {
   "wg0": {
-    "interface": "wg0",
-    "public_key": "server_public_key_abcdef123456",
-    "listen_port": 51820,
-    "peers": {
-      "peer_public_key_laptop": {
-        "public_key": "peer_public_key_laptop",
+    "name": "wg0",
+    "public_key": "mock_public_1",
+    "listen_port": "51820",
+    "fwmark": "off",
+    "peers": [
+      {
         "name": "Laptop",
+        "public_key": "mock_uci_public_2",
         "endpoint": "192.168.1.150:51821",
-        "last_handshake": 1700000000,
-        "allowed_ips": ["10.0.0.2/32"],
-        "persistent_keepalive": 25,
-        "transfer_rx": 1234567,
-        "transfer_tx": 987654
+        "allowed_ips": [
+          "10.10.0.2/32"
+        ],
+        "latest_handshake": "1766937600",
+        "transfer_rx": "1234567",
+        "transfer_tx": "987654",
+        "persistent_keepalive": "25"
       },
-      "peer_public_key_phone": {
-        "public_key": "peer_public_key_phone",
+      {
         "name": "Phone",
+        "public_key": "mock_uci_public_5",
         "endpoint": "192.168.1.151:51822",
-        "last_handshake": 1699999900,
-        "allowed_ips": ["10.0.0.3/32"],
-        "persistent_keepalive": 25,
-        "transfer_rx": 2345678,
-        "transfer_tx": 1876543
+        "allowed_ips": [
+          "10.10.0.3/32"
+        ],
+        "latest_handshake": "1766937000",
+        "transfer_rx": "2345678",
+        "transfer_tx": "1876543",
+        "persistent_keepalive": "25"
       },
-      "peer_public_key_tablet": {
-        "public_key": "peer_public_key_tablet",
+      {
         "name": "Tablet",
-        "endpoint": "[::]:0",
-        "last_handshake": 1699999000,
-        "allowed_ips": ["10.0.0.4/32"],
-        "persistent_keepalive": 0,
-        "transfer_rx": 345678,
-        "transfer_tx": 234567
+        "public_key": "mock_uci_public_6",
+        "endpoint": "(none)",
+        "allowed_ips": [],
+        "latest_handshake": "0",
+        "transfer_rx": "0",
+        "transfer_tx": "0",
+        "persistent_keepalive": "off"
       }
-    }
+    ]
   }
 }

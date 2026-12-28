@@ -634,7 +634,7 @@
     }
   },
   "switchToThisRouter": "Switch to this router to change its settings",
-  "requiresPackage": "Requires {package} on the router",
+  "requiresPackage": "{package} is missing on the router. Install it to use this feature.",
   "@requiresPackage": {
     "placeholders": {
       "package": {
@@ -904,5 +904,162 @@
   "targetPlatform": "Target platform",
   "kernelVersion": "Kernel version",
   "systemDetails": "System details",
-  "allowedIps": "Allowed IPs"
+  "allowedIps": "Allowed IPs",
+  "wireGuardHubSubtitle": "Tunnels, peers and live status",
+  "wireGuardUnavailableTitle": "WireGuard unavailable",
+  "wireGuardLoadFailed": "Couldn't load WireGuard",
+  "wireGuardNoTunnelsTitle": "No WireGuard tunnels",
+  "wireGuardNoTunnels": "No WireGuard interfaces are configured on this router.",
+  "wireGuardNoPeers": "No peers configured.",
+  "wireGuardTunnelNotFound": "Tunnel {name} was not found.",
+  "@wireGuardTunnelNotFound": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "wireGuardReadOnlyHint": "Read-only: this account can view WireGuard but cannot change it.",
+  "wireGuardStatusUnavailableHint": "Live status is unavailable; showing saved configuration.",
+  "wireGuardLiveStatusUnavailable": "Live status unavailable: {error}",
+  "@wireGuardLiveStatusUnavailable": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "wireGuardServer": "Server",
+  "statusUnavailable": "Unavailable",
+  "publicKey": "Public key",
+  "publicKeyValue": "Public key: {key}",
+  "@publicKeyValue": {
+    "placeholders": {
+      "key": {
+        "type": "String"
+      }
+    }
+  },
+  "listenPort": "Listen port",
+  "port": "Port",
+  "addresses": "Addresses",
+  "mtu": "MTU",
+  "peers": "Peers",
+  "peerCountOne": "1 peer",
+  "peerCountMany": "{count} peers",
+  "@peerCountMany": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "connectedPeersCount": "{connected} of {total} connected",
+  "@connectedPeersCount": {
+    "placeholders": {
+      "connected": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "interfaceUp": "Up",
+  "interfaceDown": "Down",
+  "disabled": "Disabled",
+  "connected": "Connected",
+  "disconnected": "Disconnected",
+  "none": "None",
+  "persistentKeepalive": "Persistent keepalive",
+  "copyValue": "Copy {label}",
+  "@copyValue": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "recheck": "Check again",
+  "install": "Install",
+  "installPackage": "Install {package}",
+  "@installPackage": {
+    "placeholders": {
+      "package": {
+        "type": "String"
+      }
+    }
+  },
+  "installPackageTitle": "Install {package}?",
+  "@installPackageTitle": {
+    "placeholders": {
+      "package": {
+        "type": "String"
+      }
+    }
+  },
+  "installPackageConfirm": "Install “{package}” by running “{command}” on the router? This may pull in dependencies. rpcd or LuCI services may restart, and the router UI may reload briefly.",
+  "@installPackageConfirm": {
+    "placeholders": {
+      "package": {
+        "type": "String"
+      },
+      "command": {
+        "type": "String"
+      }
+    }
+  },
+  "installingPackage": "Installing…",
+  "installDone": "{package} installed",
+  "@installDone": {
+    "placeholders": {
+      "package": {
+        "type": "String"
+      }
+    }
+  },
+  "installFailed": "Could not install {package}",
+  "@installFailed": {
+    "placeholders": {
+      "package": {
+        "type": "String"
+      }
+    }
+  },
+  "installCommandHint": "Install from LuCI’s Software page or SSH by running: {command}",
+  "@installCommandHint": {
+    "placeholders": {
+      "command": {
+        "type": "String"
+      }
+    }
+  },
+  "installCommandLabel": "Install command",
+  "copyCommand": "Copy command",
+  "statusLabel": "Status",
+  "fwmark": "Firewall mark",
+  "secondsShort": "{count} s",
+  "@secondsShort": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "wireGuardLiveStatusUnavailableShort": "Live status is unavailable; showing saved configuration.",
+  "installStillUnavailable": "{package} was installed, but the feature is not available yet. Restart rpcd or reboot the router, then check again.",
+  "@installStillUnavailable": {
+    "placeholders": {
+      "package": {
+        "type": "String"
+      }
+    }
+  },
+  "restartRpcdHint": "If the feature stays unavailable, restart rpcd or reboot the router and check again.",
+  "installInvalidPackage": "This package name is not valid.",
+  "installUnknownManagerHint": "This router did not report a package manager. Install from LuCI’s Software page or over SSH, then restart rpcd and check again.",
+  "installPermissionHint": "This account is not allowed to run the package manager. Copy the command and run it over SSH or in LuCI.",
+  "installFailedHint": "The package manager did not complete the installation. Try again, or copy the command and run it over SSH.",
+  "technicalDetails": "Technical details",
+  "checkAgain": "Check again"
 }

@@ -45,6 +45,12 @@ class LuciHubSection extends StatelessWidget {
 /// An entry the router cannot support stays visible and [enabled] false with
 /// the reason in its subtitle, rather than disappearing — a menu that differs
 /// between routers with no explanation reads as a bug.
+///
+/// A tile that is gated but still actionable — a missing package with an
+/// install affordance: [enabled] false, [onTap] non-null and a [trailing]
+/// action such as Install — is not dimmed or disabled: the row stays
+/// readable, the Install button stays enabled, and tapping the row opens the
+/// gated screen where the explanation, Install and Check again are shown.
 class LuciHubTile extends StatelessWidget {
   const LuciHubTile({
     super.key,
@@ -104,10 +110,13 @@ class LuciHubTile extends StatelessWidget {
       child: leadingIcon,
     );
 
+    // A gated row that still offers an action (missing package + Install)
+    // must not look disabled and must stay tappable to its explanation.
+    final actionable = enabled || (onTap != null && trailing != null);
     if (PlatformUiCapabilities.isIOS) {
       // A row of an iOS Settings list: a chevron where it opens a page.
       return Opacity(
-        opacity: enabled ? 1.0 : 0.5,
+        opacity: actionable ? 1.0 : 0.5,
         child: AdaptiveListRow(
           leading: ExcludeSemantics(child: leading),
           title: title,
@@ -115,14 +124,14 @@ class LuciHubTile extends StatelessWidget {
           subtitleMaxLines: subtitleMaxLines,
           trailing: trailing,
           destructive: destructive,
-          enabled: enabled,
-          showChevron: enabled && onTap != null && !destructive,
-          onTap: enabled ? onTap : null,
+          enabled: actionable,
+          showChevron: actionable && onTap != null && !destructive,
+          onTap: actionable ? onTap : null,
         ),
       );
     }
     return Opacity(
-      opacity: enabled ? 1.0 : 0.5,
+      opacity: actionable ? 1.0 : 0.5,
       child: ListTile(
         leading: leading,
         title: Text(
@@ -143,8 +152,8 @@ class LuciHubTile extends StatelessWidget {
           overflow: subtitleMaxLines == null ? null : TextOverflow.ellipsis,
         ),
         trailing: trailing,
-        enabled: enabled,
-        onTap: enabled ? onTap : null,
+        enabled: actionable,
+        onTap: actionable ? onTap : null,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
         contentPadding: const EdgeInsets.symmetric(
           horizontal: LuciSpacing.lg,

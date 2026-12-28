@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:luci_mobile/models/service_status.dart';
 import 'package:luci_mobile/models/station_info.dart';
+import 'package:luci_mobile/models/wireguard_config.dart';
 
 /// API service interface for LuCI RPC communication.
 ///
@@ -40,11 +41,28 @@ abstract class IApiService {
     bool useHttps, {
     BuildContext? context,
   });
+
+  /// Legacy WireGuard peers payload (`interface -> {interface, peers}`),
+  /// built from [fetchWireGuardInstances]. Errors read as null.
   Future<Map<String, dynamic>?> fetchWireGuardPeers({
     required String ipAddress,
     required String sysauth,
     required bool useHttps,
     required String interface,
+    BuildContext? context,
+  });
+
+  /// Live WireGuard state from `luci.wireguard.getWgInstances`, keyed by
+  /// interface name.
+  ///
+  /// Errors are preserved (not swallowed): a missing `luci.wireguard` object
+  /// or method throws an [RpcException] whose `requiredPackage` is
+  /// `luci-proto-wireguard`, a denied account throws status 6, and transport
+  /// failures propagate. An empty map is a valid answer: no active interfaces.
+  Future<Map<String, WireGuardLiveInstance>> fetchWireGuardInstances({
+    required String ipAddress,
+    required String sysauth,
+    required bool useHttps,
     BuildContext? context,
   });
   Future<Map<String, Set<String>>> fetchAssociatedStations();

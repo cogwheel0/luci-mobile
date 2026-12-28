@@ -13,6 +13,11 @@ import 'package:luci_mobile/models/router_capabilities.dart';
 /// looking for a problem that does not exist.
 extension FeatureAvailabilityText on FeatureAvailability {
   /// Why this feature is not on offer, or null when it is.
+  ///
+  /// For a missing package this names the package and tells the user to
+  /// install it, so a gate without an inline Install button (for example a
+  /// tile whose package name is unknown) is still actionable rather than a
+  /// dead end.
   String? explain(BuildContext context) {
     if (available) return null;
     final l10n = context.l10n;

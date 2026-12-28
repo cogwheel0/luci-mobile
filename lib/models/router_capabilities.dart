@@ -42,8 +42,44 @@ enum RouterFeature {
   ddns,
   adblock,
   upnp,
-  wireguardServer,
+
+  /// Reading WireGuard tunnels and peers: the `luci.wireguard` module is
+  /// present and this login may read it, plus read access to `network`.
+  wireguardInspect,
+
+  /// Editing WireGuard configuration: inspection plus the full `uci` staged
+  /// write path (`get`, `changes`, `set`, `add`, `delete`, `apply`,
+  /// `confirm`). Inspect stays available without it.
+  wireguardManage,
+
   openvpnServer,
+}
+
+/// The package that ships the `luci.wireguard` rpcd module on current OpenWrt
+/// (23.05+/24.10/25.12). Older releases used `luci-app-wireguard`, which is a
+/// different package but the app's hint is the current one.
+const String wireguardPackage = 'luci-proto-wireguard';
+
+/// What probing `luci.wireguard` found. Kept separate from [ubusAcl] so the
+/// WireGuard gate can say "module missing" (status 3/4) rather than either
+/// "permission denied" or "couldn't check".
+enum WireGuardModuleState {
+  /// Not probed yet.
+  unknown,
+
+  /// `luci.wireguard.getWgInstances` answered successfully — an empty
+  /// `{}` means no active interfaces, which is still *present*.
+  present,
+
+  /// The object or method is not registered: `luci-proto-wireguard` is not
+  /// installed.
+  missing,
+
+  /// The probe was refused for lack of permission (ubus status 6).
+  denied,
+
+  /// The probe failed in a way that says nothing about the module.
+  probeFailed,
 }
 
 /// Why a feature is not offered. The distinction matters: a missing package is
@@ -116,6 +152,7 @@ class RouterCapabilities {
     this.features = const <String, dynamic>{},
     this.ubusAcl,
     this.unprobedFunctions = const <String>{},
+    this.wireguardModule = WireGuardModuleState.unknown,
     this.probeFailed = false,
     this.probedAt,
   });
@@ -141,6 +178,9 @@ class RouterCapabilities {
   /// and a measured denial of `uci.rollback` is what makes the app commit
   /// without rollback protection.
   final Set<String> unprobedFunctions;
+
+  /// What the `luci.wireguard` module probe found.
+  final WireGuardModuleState wireguardModule;
 
   /// True when the probe could not be completed.
   final bool probeFailed;
@@ -291,10 +331,80 @@ class RouterCapabilities {
         return _requireConfig('adblock', 'adblock', write: true);
       case RouterFeature.upnp:
         return _requireConfig('upnpd', 'miniupnpd', write: true);
-      case RouterFeature.wireguardServer:
-        return _requireConfig('network', 'wireguard-tools', write: true);
+      case RouterFeature.wireguardInspect:
+        return _wireguard(write: false);
+      case RouterFeature.wireguardManage:
+        return _wireguard(write: true);
       case RouterFeature.openvpnServer:
         return _requireConfig('openvpn', 'openvpn-openssl', write: true);
+    }
+  }
+
+  /// WireGuard gating.
+  ///
+  /// The module probe is `luci.getWgInstances` on the `luci.wireguard` rpcd
+  /// object. Its result is stored on [wireguardModule], so:
+  ///
+  /// - an object/method that is not registered (ubus status 3/4) means
+  ///   `luci-proto-wireguard` is not installed → [UnavailableReason.missingPackage];
+  /// - access denied (status 6) → [UnavailableReason.noPermission];
+  /// - any other failure → [UnavailableReason.probeFailed] (the probe could
+  ///   not answer; the feature is not hidden as "unsupported");
+  /// - a successful call — including `{}` for "no active interfaces" —
+  ///   proves the module is present.
+  ///
+  /// `network` is always present on OpenWrt, so it is not a proxy for module
+  /// presence and is not consulted here: reading the config itself stays a
+  /// screen-level error rather than hiding the feature.
+  FeatureAvailability _wireguard({required bool write}) {
+    final module = wireguardModule;
+    switch (module) {
+      case WireGuardModuleState.unknown:
+        return const FeatureAvailability.unavailable(
+          UnavailableReason.notProbed,
+        );
+      case WireGuardModuleState.probeFailed:
+        return const FeatureAvailability.unavailable(
+          UnavailableReason.probeFailed,
+        );
+      case WireGuardModuleState.missing:
+        return const FeatureAvailability.unavailable(
+          UnavailableReason.missingPackage,
+          requiredPackage: wireguardPackage,
+        );
+      case WireGuardModuleState.denied:
+        return const FeatureAvailability.unavailable(
+          UnavailableReason.noPermission,
+        );
+      case WireGuardModuleState.present:
+        // The probe itself succeeded with this session's credentials, so
+        // rpcd already permission-checked `luci.wireguard.getWgInstances`.
+        // Trust that for inspect even when the ACL map is partial (a
+        // fallback `session.access` map may lack luci.wireguard on routers
+        // where the call still works, e.g. when `session.access` is denied).
+        // A real status 6 probe is `denied` above and still says noPermission.
+        final inspectVerified =
+            ubusAcl != null &&
+            (allows('luci.wireguard', 'getWgInstances') ||
+                unprobedFunctions.contains('luci.wireguard.getWgInstances'));
+        if (!write) {
+          return FeatureAvailability.available(verified: inspectVerified);
+        }
+        // Editing needs the full staged-write path: read (`get`, `changes`),
+        // write (`set`, `add`, `delete`) and the rollback-protected apply
+        // (`apply`, `confirm`). Rollback itself stays the separate
+        // `uciApplyRollback` gate.
+        final writeGate = _requireUbus('uci', const [
+          'get',
+          'changes',
+          'set',
+          'add',
+          'delete',
+          'apply',
+          'confirm',
+        ]);
+        if (!writeGate.available) return writeGate;
+        return FeatureAvailability.available(verified: writeGate.verified);
     }
   }
 
@@ -332,6 +442,7 @@ class RouterCapabilities {
     Map<String, dynamic>? features,
     Map<String, Set<String>>? ubusAcl,
     Set<String>? unprobedFunctions,
+    WireGuardModuleState? wireguardModule,
     bool? probeFailed,
     DateTime? probedAt,
   }) => RouterCapabilities(
@@ -339,6 +450,7 @@ class RouterCapabilities {
     features: features ?? this.features,
     ubusAcl: ubusAcl ?? this.ubusAcl,
     unprobedFunctions: unprobedFunctions ?? this.unprobedFunctions,
+    wireguardModule: wireguardModule ?? this.wireguardModule,
     probeFailed: probeFailed ?? this.probeFailed,
     probedAt: probedAt ?? this.probedAt,
   );

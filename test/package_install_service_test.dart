@@ -1,0 +1,485 @@
+import 'package:flutter/widgets.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:luci_mobile/models/router_capabilities.dart';
+import 'package:luci_mobile/services/api_service.dart';
+import 'package:luci_mobile/services/mock_api_service.dart';
+import 'package:luci_mobile/services/mock_auth_service.dart';
+import 'package:luci_mobile/services/package_install_service.dart';
+import 'package:luci_mobile/state/app_state.dart';
+import 'package:luci_mobile/state/app_state_provider.dart';
+import 'package:luci_mobile/state/feature_providers.dart';
+import 'package:luci_mobile/state/package_install_notifier.dart';
+import 'package:luci_mobile/state/router_session.dart';
+
+const _session = RouterSession(
+  routerId: 'r1',
+  ipAddress: '192.168.1.1',
+  sysauth: 'sid',
+  useHttps: false,
+  token: 1,
+);
+
+class _RecordingApi extends MockApiService {
+  _RecordingApi();
+
+  final calls = <(String, List<String>)>[];
+  Object? error;
+  dynamic reply;
+
+  @override
+  Future<dynamic> systemExec(
+    String ipAddress,
+    String sysauth,
+    bool useHttps, {
+    required String command,
+    List<String> params = const [],
+    BuildContext? context,
+  }) async {
+    calls.add((command, List<String>.from(params)));
+    if (error != null) throw error!;
+    return reply ??
+        [
+          0,
+          {'code': 0, 'stdout': '', 'stderr': ''},
+        ];
+  }
+}
+
+void main() {
+  group('PackageInstallCommand', () {
+    test('apk uses the ACL helper package-manager-call install <package>', () {
+      final c = PackageInstallCommand.forPackage(
+        'luci-proto-wireguard',
+        manager: PackageManager.apk,
+      );
+      expect(c.command, '/usr/libexec/package-manager-call');
+      expect(c.args, ['install', 'luci-proto-wireguard']);
+      expect(c.display, 'apk add luci-proto-wireguard');
+    });
+
+    test('opkg also uses the helper path with opkg display hint', () {
+      final c = PackageInstallCommand.forPackage(
+        'luci-proto-wireguard',
+        manager: PackageManager.opkg,
+      );
+      expect(c.command, '/usr/libexec/package-manager-call');
+      expect(c.args, ['install', 'luci-proto-wireguard']);
+      expect(c.display, 'opkg install luci-proto-wireguard');
+    });
+
+    test('unknown manager uses the generic helper hint, never opkg', () {
+      final c = PackageInstallCommand.forUnknownManager('sqm-scripts');
+      expect(c.command, '/usr/libexec/package-manager-call');
+      expect(c.args, ['install', 'sqm-scripts']);
+      expect(
+        c.display,
+        '/usr/libexec/package-manager-call install sqm-scripts',
+      );
+      expect(c.display, isNot(contains('opkg')));
+      expect(
+        PackageInstallService.displayCommandFor('sqm-scripts'),
+        '/usr/libexec/package-manager-call install sqm-scripts',
+      );
+      expect(
+        PackageInstallService.displayCommandFor(
+          'sqm-scripts',
+          manager: PackageManager.apk,
+        ),
+        'apk add sqm-scripts',
+      );
+    });
+
+    test('binaryPath overrides the helper default', () {
+      final c = PackageInstallCommand.forPackage(
+        'luci-proto-wireguard',
+        manager: PackageManager.opkg,
+        binaryPath: '/usr/bin/opkg',
+      );
+      expect(c.command, '/usr/bin/opkg');
+    });
+
+    test('rejects unsafe package names', () {
+      for (final bad in [
+        '',
+        'luci; rm -rf /',
+        '--force-overwrite',
+        'Pkg',
+        'pkg name',
+        'pkg\nid',
+        '../etc/passwd',
+        '\$HOME',
+      ]) {
+        expect(isValidPackageName(bad), isFalse, reason: bad);
+        expect(
+          () => PackageInstallCommand.forPackage(
+            bad,
+            manager: PackageManager.apk,
+          ),
+          throwsA(isA<InvalidPackageNameException>()),
+          reason: bad,
+        );
+      }
+    });
+
+    test('accepts real OpenWrt package names', () {
+      for (final good in [
+        'luci-proto-wireguard',
+        'kmod-wireguard',
+        'wireguard-tools',
+        'sqm-scripts',
+        'ddns-scripts6',
+        'libustream-openssl20201210',
+        'luci-app-wol',
+        'wpad-basic-mbedtls',
+      ]) {
+        expect(isValidPackageName(good), isTrue, reason: good);
+      }
+    });
+
+    test('manager detection from luci.getFeatures', () {
+      expect(
+        PackageInstallService.managerFromFeatures(const {'apk': true}),
+        PackageManager.apk,
+      );
+      expect(
+        PackageInstallService.managerFromFeatures(const {'opkg': true}),
+        PackageManager.opkg,
+      );
+      // Both true should not happen; apk is the newer signal and wins.
+      expect(
+        PackageInstallService.managerFromFeatures(const {
+          'apk': true,
+          'opkg': true,
+        }),
+        PackageManager.apk,
+      );
+      expect(
+        PackageInstallService.managerFromFeatures(const {
+          'apk': false,
+          'opkg': true,
+        }),
+        PackageManager.opkg,
+      );
+      expect(PackageInstallService.managerFromFeatures(const {}), isNull);
+      expect(PackageInstallService.managerFromFeatures(null), isNull);
+    });
+  });
+
+  group('PackageInstallService.install', () {
+    test(
+      'runs the apk command through systemExec with separate args',
+      () async {
+        final api = _RecordingApi();
+        final service = PackageInstallService(api);
+
+        final result = await service.install(
+          _session,
+          'luci-proto-wireguard',
+          manager: PackageManager.apk,
+        );
+
+        expect(api.calls.single.$1, '/usr/libexec/package-manager-call');
+        expect(api.calls.single.$2, ['install', 'luci-proto-wireguard']);
+        expect(result.kind, PackageInstallOutcomeKind.installed);
+        expect(result.command.display, 'apk add luci-proto-wireguard');
+        expect(result.succeeded, isTrue);
+      },
+    );
+
+    test('runs the opkg command', () async {
+      final api = _RecordingApi();
+      final result = await PackageInstallService(api)
+          .install(_session, 'sqm-scripts', manager: PackageManager.opkg);
+
+      expect(api.calls.single.$1, '/usr/libexec/package-manager-call');
+      expect(api.calls.single.$2, ['install', 'sqm-scripts']);
+      expect(result.kind, PackageInstallOutcomeKind.installed);
+    });
+
+    test(
+      'unknown manager is unsupported with helper hint, no exec sent',
+      () async {
+        final api = _RecordingApi();
+        final result = await PackageInstallService(api)
+            .install(_session, 'luci-proto-wireguard');
+        expect(api.calls, isEmpty);
+        expect(result.kind, PackageInstallOutcomeKind.unsupported);
+        expect(result.command.command, '/usr/libexec/package-manager-call');
+        expect(result.command.args, ['install', 'luci-proto-wireguard']);
+        expect(
+          result.command.display,
+          contains('package-manager-call install'),
+        );
+        expect(result.command.display, isNot(contains('opkg')));
+      },
+    );
+
+    test('package-manager-call JSON exit code is honored', () async {
+      final api = _RecordingApi()
+        ..reply = [
+          0,
+          {
+            'code': 0,
+            'stdout': '{"code":1,"pkmcmd":"apk add foo","stderr":"ERROR: unable to select packages"}',
+            'stderr': '',
+          },
+        ];
+      final result = await PackageInstallService(
+        api,
+      ).install(_session, 'luci-proto-wireguard', manager: PackageManager.apk);
+      expect(result.kind, PackageInstallOutcomeKind.failed);
+      expect(result.exitCode, 1);
+      expect(result.message, contains('unable to select packages'));
+    });
+
+    test('package-manager-call JSON code 0 is installed', () async {
+      final api = _RecordingApi()
+        ..reply = [
+          0,
+          {
+            'code': 0,
+            'stdout': '{"code":0,"pkmcmd":"apk add foo"}',
+            'stderr': '',
+          },
+        ];
+      final result = await PackageInstallService(
+        api,
+      ).install(_session, 'luci-proto-wireguard', manager: PackageManager.apk);
+      expect(result.kind, PackageInstallOutcomeKind.installed);
+      expect(result.exitCode, 0);
+    });
+
+    test('legacy plain success string is not treated as installed', () async {
+      final api = _RecordingApi()..reply = [0, 'success'];
+      final result = await PackageInstallService(
+        api,
+      ).install(_session, 'luci-proto-wireguard', manager: PackageManager.apk);
+      expect(result.kind, PackageInstallOutcomeKind.failed);
+      expect(result.succeeded, isFalse);
+    });
+
+    test('missing code in exec map is not treated as installed', () async {
+      final api = _RecordingApi()
+        ..reply = [
+          0,
+          {'stdout': 'ok'},
+        ];
+      final result = await PackageInstallService(
+        api,
+      ).install(_session, 'luci-proto-wireguard', manager: PackageManager.apk);
+      expect(result.kind, PackageInstallOutcomeKind.failed);
+      expect(result.succeeded, isFalse);
+    });
+
+    test('already-installed text in plain string is accepted', () async {
+      final api = _RecordingApi()
+        ..reply = [0, 'WARNING: luci-proto-wireguard already installed'];
+      final result = await PackageInstallService(
+        api,
+      ).install(_session, 'luci-proto-wireguard', manager: PackageManager.apk);
+      expect(result.kind, PackageInstallOutcomeKind.alreadyInstalled);
+      expect(result.succeeded, isTrue);
+    });
+
+    test('an unsafe name never reaches the router', () async {
+      final api = _RecordingApi();
+      await expectLater(
+        PackageInstallService(api)
+            .install(_session, 'x; rm -rf /', manager: PackageManager.apk),
+        throwsA(isA<InvalidPackageNameException>()),
+      );
+      expect(api.calls, isEmpty);
+    });
+
+    test(
+      'permission denied becomes needsManualInstall with the command',
+      () async {
+        final api = _RecordingApi()
+          ..error = const RpcException(
+            object: 'file',
+            method: 'exec',
+            status: 6,
+          );
+        final result = await PackageInstallService(api).install(
+          _session,
+          'luci-proto-wireguard',
+          manager: PackageManager.apk,
+        );
+        expect(result.kind, PackageInstallOutcomeKind.needsManualInstall);
+        expect(result.needsManual, isTrue);
+        expect(result.succeeded, isFalse);
+        expect(result.command.display, 'apk add luci-proto-wireguard');
+      },
+    );
+
+    test(
+      'a missing file.exec object becomes unsupported with command',
+      () async {
+        final api = _RecordingApi()
+          ..error = const RpcException(
+            object: 'file',
+            method: 'exec',
+            status: 4,
+          );
+        final result = await PackageInstallService(api).install(
+          _session,
+          'luci-proto-wireguard',
+          manager: PackageManager.apk,
+        );
+        expect(result.kind, PackageInstallOutcomeKind.unsupported);
+        expect(result.command.command, '/usr/libexec/package-manager-call');
+      },
+    );
+
+    test('systemExec non-zero exit surfaces stderr as failed', () async {
+      final api = _RecordingApi()
+        ..error = Exception(
+          'file.exec failed: ERROR: unable to select packages:\n'
+          '  luci-proto-wireguard (no such package)',
+        );
+      final result = await PackageInstallService(
+        api,
+      ).install(_session, 'luci-proto-wireguard', manager: PackageManager.apk);
+      expect(result.kind, PackageInstallOutcomeKind.failed);
+      expect(result.message, contains('no such package'));
+      expect(result.succeeded, isFalse);
+    });
+
+    test('already-installed output is treated as success', () async {
+      final api = _RecordingApi()
+        ..error = Exception(
+          'file.exec failed: WARNING: luci-proto-wireguard already installed',
+        );
+      final result = await PackageInstallService(
+        api,
+      ).install(_session, 'luci-proto-wireguard', manager: PackageManager.apk);
+      expect(result.kind, PackageInstallOutcomeKind.alreadyInstalled);
+      expect(result.succeeded, isTrue);
+    });
+
+    test('a structured non-zero exit map is classified from output', () async {
+      final api = _RecordingApi()
+        ..reply = [
+          0,
+          {
+            'code': 1,
+            'stdout': '',
+            'stderr': 'Collected errors:\n * opkg_install_cmd: failed',
+          },
+        ];
+      final result = await PackageInstallService(
+        api,
+      ).install(_session, 'luci-proto-wireguard', manager: PackageManager.opkg);
+      expect(result.kind, PackageInstallOutcomeKind.failed);
+      expect(result.exitCode, 1);
+      expect(result.stderr, contains('opkg_install_cmd'));
+    });
+
+    test('an unreachable router is failed, not manual', () async {
+      final api = _RecordingApi()..error = Exception('connection refused');
+      final result = await PackageInstallService(
+        api,
+      ).install(_session, 'luci-proto-wireguard', manager: PackageManager.apk);
+      // Plain Exception becomes ApiErrorKind.other; it does not succeed.
+      expect(result.succeeded, isFalse);
+    });
+  });
+
+  group('likelyAllowed', () {
+    test('unknown ACL allows the attempt', () {
+      expect(PackageInstallService.likelyAllowed(acl: null), isTrue);
+    });
+
+    test('a known ACL without file exec reports manual-only', () {
+      expect(
+        PackageInstallService.likelyAllowed(
+          acl: const {
+            'uci': {'*'},
+          },
+        ),
+        isFalse,
+      );
+      expect(
+        PackageInstallService.likelyAllowed(
+          acl: const {
+            'file': {'exec'},
+          },
+        ),
+        isTrue,
+      );
+      // A wildcard object without `file` named is not a positive grant.
+      expect(
+        PackageInstallService.likelyAllowed(
+          acl: const {
+            '*': {'*'},
+          },
+        ),
+        isFalse,
+      );
+    });
+  });
+
+  group('PackageInstallController', () {
+    late ProviderContainer container;
+    late _TestAppState appState;
+
+    setUp(() {
+      FlutterSecureStorage.setMockInitialValues({});
+      appState = _TestAppState();
+      container = ProviderContainer(
+        overrides: [appStateProvider.overrideWith((ref) => appState)],
+      );
+    });
+
+    tearDown(() => container.dispose());
+
+    test(
+      'controller reads the manager from capabilities and installs',
+      () async {
+        final caps = await container.read(capabilitiesProvider.future);
+        expect(caps.features['apk'], isTrue);
+        final controller = container.read(packageInstallControllerProvider);
+        final session = container.read(sessionProvider)!;
+        // Mock features say apk; install records the package on MockApiService
+        // so the module becomes present in the missing-module scenario.
+        final result = await controller.install(
+          'luci-proto-wireguard',
+          session: session,
+        );
+        expect(result, isNotNull);
+        expect(result!.kind, PackageInstallOutcomeKind.installed);
+      },
+    );
+
+    test('installAndRefresh refreshes capabilities after install', () async {
+      final caps0 = await container.read(capabilitiesProvider.future);
+      expect(caps0.wireguardModule, WireGuardModuleState.missing);
+      final controller = container.read(packageInstallControllerProvider);
+      final outcome = await controller.installAndRefresh(
+        'luci-proto-wireguard',
+      );
+      expect(outcome.result, isNotNull);
+      expect(outcome.result!.kind, PackageInstallOutcomeKind.installed);
+      expect(outcome.refreshFailed, isFalse);
+      expect(outcome.packageStillMissing, isFalse);
+      expect(outcome.capabilities, isNotNull);
+      expect(
+        outcome.capabilities!.wireguardModule,
+        WireGuardModuleState.present,
+      );
+    });
+  });
+}
+
+class _TestAppState extends AppState {
+  _TestAppState()
+    : super.forTesting(
+        apiService: MockApiService(
+          scenario: MockScenario.wireGuardModuleMissing,
+        ),
+        authService: MockAuthService(),
+      );
+}

@@ -1,0 +1,111 @@
+{
+  "values": {
+    "lan": {
+      ".anonymous": false,
+      ".type": "interface",
+      ".name": "lan",
+      ".index": 0,
+      "device": "br-lan",
+      "proto": "static",
+      "ipaddr": "192.168.1.1",
+      "netmask": "255.255.255.0",
+      "ip6assign": "60"
+    },
+    "wan": {
+      ".anonymous": false,
+      ".type": "interface",
+      ".name": "wan",
+      ".index": 1,
+      "device": "eth0",
+      "proto": "dhcp"
+    },
+    "wan6": {
+      ".anonymous": false,
+      ".type": "interface",
+      ".name": "wan6",
+      ".index": 2,
+      "device": "eth0",
+      "proto": "dhcpv6"
+    },
+    "wanb": {
+      ".anonymous": false,
+      ".type": "interface",
+      ".name": "wanb",
+      ".index": 3,
+      "device": "eth1",
+      "proto": "pppoe",
+      "disabled": "1"
+    },
+    "guest": {
+      ".anonymous": false,
+      ".type": "interface",
+      ".name": "guest",
+      ".index": 4,
+      "device": "br-guest",
+      "proto": "static",
+      "ipaddr": "192.168.50.1",
+      "netmask": "255.255.255.0"
+    },
+    "wg0": {
+      ".anonymous": false,
+      ".type": "interface",
+      ".name": "wg0",
+      ".index": 5,
+      "description": "Road Warrior VPN",
+      "proto": "wireguard",
+      "private_key": "mock_uci_private_1",
+      "listen_port": "51820",
+      "addresses": [
+        "10.10.0.1/24"
+      ],
+      "ip6prefix": [
+        "fd10:10::/64"
+      ],
+      "mtu": "1420",
+      "fwmark": "0x100",
+      "nohostroute": "0"
+    },
+    "wgclient1": {
+      ".anonymous": false,
+      ".type": "wireguard_wg0",
+      ".name": "wgclient1",
+      ".index": 6,
+      "description": "Laptop",
+      "public_key": "mock_uci_public_2",
+      "private_key": "mock_uci_private_3",
+      "preshared_key": "mock_uci_preshared_4",
+      "allowed_ips": [
+        "10.10.0.2/32"
+      ],
+      "route_allowed_ips": "1",
+      "endpoint_host": "192.168.1.150",
+      "endpoint_port": "51821",
+      "persistent_keepalive": "25"
+    },
+    "wgclient2": {
+      ".anonymous": false,
+      ".type": "wireguard_wg0",
+      ".name": "wgclient2",
+      ".index": 7,
+      "description": "Phone",
+      "public_key": "mock_uci_public_5",
+      "allowed_ips": [
+        "10.10.0.3/32"
+      ],
+      "route_allowed_ips": "1",
+      "persistent_keepalive": "25"
+    },
+    "wgclient3": {
+      ".anonymous": false,
+      ".type": "wireguard_wg0",
+      ".name": "wgclient3",
+      ".index": 8,
+      "description": "Tablet (disabled)",
+      "public_key": "mock_uci_public_6",
+      "allowed_ips": [
+        "10.10.0.4/32"
+      ],
+      "disabled": "1"
+    }
+  }
+}

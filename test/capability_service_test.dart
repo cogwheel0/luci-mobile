@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:luci_mobile/models/router_capabilities.dart';
+import 'package:luci_mobile/models/wireguard_config.dart';
 import 'package:luci_mobile/services/api_service.dart';
 import 'package:luci_mobile/services/capability_service.dart';
 import 'package:luci_mobile/services/mock_api_service.dart';
@@ -119,6 +120,22 @@ class _ProbeApi extends MockApiService {
     }
     return accessGrants.contains('$object.$function');
   }
+
+  /// `luci.wireguard.getWgInstances` probe: default present (empty map).
+  Object? wireGuardError;
+  Map<String, dynamic> wireGuardData = const {};
+
+  @override
+  Future<Map<String, WireGuardLiveInstance>> fetchWireGuardInstances({
+    required String ipAddress,
+    required String sysauth,
+    required bool useHttps,
+    BuildContext? context,
+  }) async {
+    calls.add('wireguard');
+    if (wireGuardError != null) throw wireGuardError!;
+    return RealApiService.parseWireGuardInstances(wireGuardData);
+  }
 }
 
 void main() {
@@ -128,18 +145,212 @@ void main() {
       CapabilityService(api, clock: () => DateTime.utc(2026, 1, 1));
 
   group('happy path', () {
-    test('costs exactly three RPCs and no per-function probes', () async {
+    test('costs exactly four RPCs and no per-function probes', () async {
       final api = _ProbeApi();
 
       final caps = await build(api).probe(_session);
 
-      expect(api.calls, ['configs', 'features', 'acl']);
+      // The three original probes plus the luci.wireguard module probe.
+      expect(api.calls, ['configs', 'features', 'acl', 'wireguard']);
       expect(api.accessCalls, 0);
       expect(caps.isProbed, isTrue);
       expect(caps.probeFailed, isFalse);
       expect(caps.uciConfigs, {'dhcp', 'firewall', 'network', 'wireless'});
       expect(caps.feature('firewall4'), isTrue);
       expect(caps.allows('uci', 'apply'), isTrue);
+      expect(caps.wireguardModule, WireGuardModuleState.present);
+    });
+
+    test(
+      'an empty {} from luci.wireguard still means the module is present',
+      () async {
+        final api = _ProbeApi()..wireGuardData = const {};
+
+        final caps = await build(api).probe(_session);
+
+        expect(caps.wireguardModule, WireGuardModuleState.present);
+      },
+    );
+  });
+
+  group('wireguard module probe', () {
+    test('ubus status 4 (object not found) reports missing module', () async {
+      final api = _ProbeApi()
+        ..wireGuardError = const RpcException(
+          object: 'luci.wireguard',
+          method: 'getWgInstances',
+          status: 4,
+          detail: 'Command failed: Not found',
+        );
+
+      final caps = await build(api).probe(_session);
+
+      expect(caps.probeFailed, isFalse);
+      expect(caps.wireguardModule, WireGuardModuleState.missing);
+      final inspect = caps.of(RouterFeature.wireguardInspect);
+      expect(inspect.available, isFalse);
+      expect(inspect.reason, UnavailableReason.missingPackage);
+      expect(inspect.requiredPackage, 'luci-proto-wireguard');
+      expect(
+        caps.of(RouterFeature.wireguardManage).reason,
+        UnavailableReason.missingPackage,
+      );
+    });
+
+    test('ubus status 3 (method not found) reports missing module', () async {
+      final api = _ProbeApi()
+        ..wireGuardError = const RpcException(
+          object: 'luci.wireguard',
+          method: 'getWgInstances',
+          status: 3,
+        );
+
+      final caps = await build(api).probe(_session);
+      expect(caps.wireguardModule, WireGuardModuleState.missing);
+    });
+
+    test('ubus status 6 reports denied, not missing package', () async {
+      final api = _ProbeApi()
+        ..wireGuardError = const RpcException(
+          object: 'luci.wireguard',
+          method: 'getWgInstances',
+          status: 6,
+        );
+
+      final caps = await build(api).probe(_session);
+
+      expect(caps.probeFailed, isFalse);
+      expect(caps.wireguardModule, WireGuardModuleState.denied);
+      expect(
+        caps.of(RouterFeature.wireguardInspect).reason,
+        UnavailableReason.noPermission,
+      );
+      expect(
+        caps.of(RouterFeature.wireguardManage).reason,
+        UnavailableReason.noPermission,
+      );
+    });
+
+    test(
+      'a transport failure reports probeFailed, not missing package',
+      () async {
+        final api = _ProbeApi()..wireGuardError = Exception('timeout');
+
+        final caps = await build(api).probe(_session);
+
+        expect(caps.probeFailed, isFalse);
+        expect(caps.wireguardModule, WireGuardModuleState.probeFailed);
+        expect(
+          caps.of(RouterFeature.wireguardInspect).reason,
+          UnavailableReason.probeFailed,
+        );
+      },
+    );
+
+    test('ubus status 8 or text-only not-found is probeFailed, not missing package', () async {
+      for (final error in const [
+        RpcException(
+          object: 'luci.wireguard',
+          method: 'getWgInstances',
+          status: 8,
+          detail: 'Operation not supported',
+        ),
+        RpcException(
+          object: 'luci.wireguard',
+          method: 'getWgInstances',
+          detail: 'Command failed: Not found',
+        ),
+      ]) {
+        final api = _ProbeApi()..wireGuardError = error;
+        final caps = await build(api).probe(_session);
+        expect(
+          caps.wireguardModule,
+          WireGuardModuleState.probeFailed,
+          reason: error.toString(),
+        );
+        final inspect = caps.of(RouterFeature.wireguardInspect);
+        expect(inspect.reason, UnavailableReason.probeFailed);
+        expect(inspect.requiredPackage, isNull);
+      }
+    });
+
+    test('a malformed success payload reports probeFailed', () async {
+      final api = _ProbeApi()
+        ..wireGuardError = const RpcException(
+          object: 'luci.wireguard',
+          method: 'getWgInstances',
+          detail: 'getWgInstances: expected an object',
+        );
+      final caps = await build(api).probe(_session);
+      expect(caps.wireguardModule, WireGuardModuleState.probeFailed);
+      expect(
+        caps.of(RouterFeature.wireguardInspect).reason,
+        UnavailableReason.probeFailed,
+      );
+    });
+
+    test(
+      'a present module still needs the ACL/write grants for manage',
+      () async {
+        final api = _ProbeApi()
+          ..acl = const {
+            'luci.wireguard': {'getWgInstances'},
+            'uci': {'get', 'changes'},
+          };
+
+        final caps = await build(api).probe(_session);
+
+        expect(caps.of(RouterFeature.wireguardInspect).available, isTrue);
+        expect(
+          caps.of(RouterFeature.wireguardManage).reason,
+          UnavailableReason.noPermission,
+        );
+      },
+    );
+
+    test(
+      'full write ACL enables manage while insert remains separate',
+      () async {
+        final api = _ProbeApi()
+          ..acl = const {
+            'luci.wireguard': {'getWgInstances'},
+            'uci': {
+              'get',
+              'set',
+              'add',
+              'delete',
+              'changes',
+              'apply',
+              'confirm',
+            },
+          };
+
+        final caps = await build(api).probe(_session);
+
+        expect(caps.of(RouterFeature.wireguardInspect).available, isTrue);
+        expect(caps.of(RouterFeature.wireguardManage).available, isTrue);
+        // Rollback stays its own gate and is not granted here.
+        expect(
+          caps.of(RouterFeature.uciApplyRollback).reason,
+          UnavailableReason.noPermission,
+        );
+      },
+    );
+
+    test('manage requires apply and confirm in addition to writes', () async {
+      final api = _ProbeApi()
+        ..acl = const {
+          'luci.wireguard': {'getWgInstances'},
+          'uci': {'get', 'changes', 'set', 'add', 'delete'},
+        };
+
+      final caps = await build(api).probe(_session);
+
+      expect(caps.of(RouterFeature.wireguardInspect).available, isTrue);
+      expect(
+        caps.of(RouterFeature.wireguardManage).reason,
+        UnavailableReason.noPermission,
+      );
     });
   });
 
@@ -201,6 +412,56 @@ void main() {
         UnavailableReason.noPermission,
       );
     });
+
+    test(
+      'fallback probes cover luci.wireguard and uci read/write functions',
+      () async {
+        final api = _ProbeApi()
+          ..acl = null
+          ..accessGrants = const {
+            'uci.get',
+            'uci.changes',
+            'uci.set',
+            'uci.add',
+            'uci.delete',
+            'uci.apply',
+            'uci.confirm',
+            'luci.wireguard.getWgInstances',
+          };
+
+        final caps = await build(api).probe(_session);
+
+        // A restricted login granted these must not be read as denied.
+        expect(caps.allows('uci', 'get'), isTrue);
+        expect(caps.allows('uci', 'changes'), isTrue);
+        expect(caps.allows('uci', 'add'), isTrue);
+        expect(caps.allows('uci', 'delete'), isTrue);
+        expect(caps.allows('luci.wireguard', 'getWgInstances'), isTrue);
+        expect(caps.of(RouterFeature.wireguardInspect).available, isTrue);
+        expect(caps.of(RouterFeature.wireguardManage).available, isTrue);
+        expect(api.calls, contains('access luci.wireguard.getWgInstances'));
+        expect(api.calls, contains('access uci.add'));
+        expect(api.calls, contains('access uci.delete'));
+        expect(api.calls, contains('access uci.get'));
+        expect(api.calls, contains('access uci.changes'));
+        expect(api.calls, contains('access uci.apply'));
+        expect(api.calls, contains('access uci.confirm'));
+      },
+    );
+
+    test(
+      'a successful module probe enables inspect despite partial fallback ACL',
+      () async {
+        final api = _ProbeApi()
+          ..acl = null
+          ..accessGrants = const {'uci.get'};
+        final caps = await build(api).probe(_session);
+        expect(caps.wireguardModule, WireGuardModuleState.present);
+        // The fallback ACL lacks luci.wireguard, but the probe succeeded.
+        expect(caps.allows('luci.wireguard', 'getWgInstances'), isFalse);
+        expect(caps.of(RouterFeature.wireguardInspect).available, isTrue);
+      },
+    );
 
     // Measured against stock OpenWrt 24.10: a root session gets apply and
     // confirm but NOT rollback, and in that state an unconfirmed apply stayed
@@ -319,6 +580,9 @@ void main() {
       expect(caps.of(RouterFeature.adblock).available, isTrue);
       expect(caps.of(RouterFeature.upnp).available, isTrue);
       expect(caps.of(RouterFeature.trafficAccounting).available, isTrue);
+      // WireGuard is installed and readable in reviewer mode.
+      expect(caps.of(RouterFeature.wireguardInspect).available, isTrue);
+      expect(caps.of(RouterFeature.wireguardManage).available, isTrue);
       // ...but one is deliberately absent, so the "install this" path is
       // demoed too.
       expect(
@@ -326,5 +590,23 @@ void main() {
         UnavailableReason.missingPackage,
       );
     });
+
+    test(
+      'the missing-module scenario reports luci-proto-wireguard missing',
+      () async {
+        final mock = MockApiService(
+          scenario: MockScenario.wireGuardModuleMissing,
+        );
+        final caps = await CapabilityService(mock).probe(_session);
+
+        expect(caps.probeFailed, isFalse);
+        expect(caps.uciConfigs, contains('network'));
+        expect(caps.wireguardModule, WireGuardModuleState.missing);
+        final inspect = caps.of(RouterFeature.wireguardInspect);
+        expect(inspect.available, isFalse);
+        expect(inspect.reason, UnavailableReason.missingPackage);
+        expect(inspect.requiredPackage, 'luci-proto-wireguard');
+      },
+    );
   });
 }

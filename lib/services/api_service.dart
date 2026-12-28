@@ -7,6 +7,7 @@ import 'package:dio/dio.dart';
 import 'package:luci_mobile/services/interfaces/api_service_interface.dart';
 import 'package:luci_mobile/models/service_status.dart';
 import 'package:luci_mobile/models/station_info.dart';
+import 'package:luci_mobile/models/wireguard_config.dart';
 
 import '../utils/http_client_manager.dart';
 import '../utils/logger.dart';
@@ -39,14 +40,23 @@ class RpcException implements Exception {
   /// The `object.method` this failure is about.
   String get call => '$object.$method';
 
-  /// True when the router has no such object or method at all - the module
-  /// that would provide it is not installed.
-  bool get isUnavailable =>
-      status == 3 ||
-      status == 4 ||
-      status == 8 ||
-      detail?.toLowerCase().contains('not found') == true ||
-      detail?.toLowerCase().contains('not supported') == true;
+  /// True when the router has no such object or method at all (ubus status
+  /// 3 = method not found, 4 = object not found): the module that would
+  /// provide it is not installed.
+  ///
+  /// Status 8 ("not supported") and text-only "not found"/"not supported"
+  /// matches are deliberately NOT missing-package signals: ubus 8 means the
+  /// router answered and refused to support the operation, and free text
+  /// appears in unrelated errors (`Command failed: Not found` on a bad
+  /// path). Treating those as a missing package would offer an install for a
+  /// module that is present.
+  bool get isUnavailable => status == 3 || status == 4;
+
+  /// True when the router explicitly has no such object/method:
+  /// exactly ubus 3 or 4. Used by capability probing to distinguish a
+  /// missing package from status 8 / text-only failures, which are
+  /// `probeFailed` instead.
+  bool get isMissingModule => status == 3 || status == 4;
 
   /// The package that would provide this call, when it is one the app knows
   /// how to name. Null when the failure is not a missing module, or when
@@ -56,6 +66,7 @@ class RpcException implements Exception {
     return switch (object) {
       'luci-rpc' => 'rpcd-mod-luci',
       'iwinfo' => 'rpcd-mod-iwinfo',
+      'luci.wireguard' => wireGuardLuCiPackage,
       _ => null,
     };
   }
@@ -692,9 +703,120 @@ class RealApiService implements IApiService {
         );
       }
     } on DioException catch (e, stack) {
-      Logger.exception('API call to $object.$method failed', e, stack);
+      // Never let an error log carry the request body: `uci.set`/`uci.add`
+      // payloads contain WireGuard private/preshared keys. Log a copy whose
+      // request data is redacted, then rethrow the original for callers.
+      Logger.exception(
+        'API call to $object.$method failed',
+        redactDioException(e),
+        stack,
+      );
       rethrow;
     }
+  }
+
+  /// Convenience for logging sites that catch `Object`: returns the redacted
+  /// copy when [error] is a [DioException], otherwise [error] unchanged.
+  static Object redactDioExceptionIfDio(Object error) =>
+      error is DioException ? redactDioException(error) : error;
+
+  /// Returns a copy of [error] safe to log, with [RequestOptions.data]
+  /// scrubbed of private/preshared key material.
+  ///
+  /// The DioException's `requestOptions.data` is the JSON string of the
+  /// JSON-RPC payload, so the keys live inside a serialized string rather
+  /// than a map. Both shapes are handled: a map is deep-copied with secret
+  /// values replaced, and a string is JSON-decoded, scrubbed and re-encoded;
+  /// if it cannot be decoded, the whole body is replaced with a placeholder
+  /// rather than risking leaking it.
+  static DioException redactDioException(DioException error) {
+    final options = error.requestOptions;
+    final sanitized = sanitizeRequestData(options.data);
+    final copyOptions = options.copyWith(data: sanitized);
+    return DioException(
+      requestOptions: copyOptions,
+      response: error.response == null
+          ? null
+          : Response<dynamic>(
+              requestOptions: copyOptions,
+              data: error.response!.data,
+              headers: error.response!.headers,
+              statusCode: error.response!.statusCode,
+              statusMessage: error.response!.statusMessage,
+              isRedirect: error.response!.isRedirect,
+              redirects: error.response!.redirects,
+              extra: error.response!.extra,
+            ),
+      type: error.type,
+      error: error.error,
+      stackTrace: error.stackTrace,
+      message: error.message,
+    );
+  }
+
+  /// Scrubs secret key fields from a request data value.
+  ///
+  /// Secret field names: `private_key`, `preshared_key` (and any key whose
+  /// name ends with `_key` that is not a public/stored non-secret marker).
+  static dynamic sanitizeRequestData(dynamic data) {
+    if (data is String) {
+      if (data.isEmpty) return data;
+      try {
+        final decoded = jsonDecode(data);
+        final scrubbed = _scrubJsonValue(decoded);
+        if (identical(scrubbed, decoded)) return data;
+        return jsonEncode(scrubbed);
+      } catch (_) {
+        // Not JSON: it may be a form body containing a secret. Redact
+        // anything that looks like a key/value pair entirely.
+        return '<redacted request body: ${data.length} chars>';
+      }
+    }
+    if (data is Map) {
+      return _scrubJsonValue(data);
+    }
+    if (data is List) {
+      return _scrubJsonValue(data);
+    }
+    return data;
+  }
+
+  static bool _isSecretField(String field) {
+    final lower = field.toLowerCase();
+    return lower == 'private_key' ||
+        lower == 'preshared_key' ||
+        lower.endsWith('private_key') ||
+        lower.endsWith('preshared_key');
+  }
+
+  static dynamic _scrubJsonValue(dynamic value) {
+    if (value is Map) {
+      var changed = false;
+      final out = <dynamic, dynamic>{};
+      for (final entry in value.entries) {
+        final key = entry.key;
+        if (key is String && _isSecretField(key)) {
+          changed = true;
+          out[key] = '<redacted>';
+          continue;
+        }
+        final scrubbed = _scrubJsonValue(entry.value);
+        if (!identical(scrubbed, entry.value)) changed = true;
+        out[key] = scrubbed;
+      }
+      return changed ? out : value;
+    }
+    if (value is List) {
+      var changed = false;
+      final out = <dynamic>[];
+      for (final item in value) {
+        final scrubbed = _scrubJsonValue(item);
+        if (!identical(scrubbed, item)) changed = true;
+        out.add(scrubbed);
+      }
+      return changed ? out : value;
+    }
+    return value;
   }
 
   @override
@@ -881,6 +1003,52 @@ class RealApiService implements IApiService {
     }
   }
 
+  /// Typed live WireGuard state from `luci.wireguard.getWgInstances`.
+  ///
+  /// Unlike the legacy [fetchWireGuardPeers], this preserves failures: a
+  /// missing module (ubus 3/4), a denied account (6) or a transport error
+  /// escapes as a [RpcException] / [DioException] so capability detection and
+  /// the WireGuard screen can tell "not installed", "no permission" and
+  /// "couldn't check" apart. An empty `{}` is a successful answer meaning
+  /// "no active WireGuard interfaces", not missing state.
+  ///
+  /// Both response shapes are normalized (real ucode list-of-peers with
+  /// `latest_handshake`, and the older map-of-peers with `last_handshake`);
+  /// zero-peer interfaces are kept with their metadata.
+  @override
+  Future<Map<String, WireGuardLiveInstance>> fetchWireGuardInstances({
+    required String ipAddress,
+    required String sysauth,
+    required bool useHttps,
+    BuildContext? context,
+  }) async {
+    final result = await callWithContext(
+      ipAddress,
+      sysauth,
+      useHttps,
+      object: 'luci.wireguard',
+      method: 'getWgInstances',
+      params: {},
+      context: context,
+    );
+    if (result is List && result.length > 1 && result[0] == 0) {
+      try {
+        return parseWireGuardInstances(result[1]);
+      } on FormatException catch (e) {
+        throw RpcException(
+          object: 'luci.wireguard',
+          method: 'getWgInstances',
+          detail: e.message,
+        );
+      }
+    }
+    throw const RpcException(
+      object: 'luci.wireguard',
+      method: 'getWgInstances',
+      detail: 'invalid response',
+    );
+  }
+
   @override
   Future<Map<String, dynamic>?> fetchWireGuardPeers({
     required String ipAddress,
@@ -908,30 +1076,51 @@ class RealApiService implements IApiService {
     BuildContext? context,
   }) async {
     try {
-      // Use the correct luci.wireguard.getWgInstances method
-      final result = await callWithContext(
-        ipAddress,
-        sysauth,
-        useHttps,
-        object: 'luci.wireguard',
-        method: 'getWgInstances',
-        params: {},
+      final live = await fetchWireGuardInstances(
+        ipAddress: ipAddress,
+        sysauth: sysauth,
+        useHttps: useHttps,
         context: context,
       );
-
-      // Handle LuCI RPC format: [status, data]
-      if (result is List && result.length > 1 && result[0] == 0) {
-        final data = result[1] as Map<String, dynamic>?;
-        if (data != null) {
-          return _parseWireGuardFromInstances(data, interface);
-        }
-      }
-
-      return null;
+      return wireGuardPeersPayload(live, interface: interface);
     } catch (e, stack) {
       Logger.exception('Failed to fetch WireGuard peers', e, stack);
       return null;
     }
+  }
+
+  /// The legacy, Interfaces/dashboard-shaped payload built from live
+  /// instances: `interface -> {interface, peers: {public_key -> {...}}}`.
+  ///
+  /// Kept on top of [fetchWireGuardInstances] so the legacy method and the
+  /// new typed read share one parser, one error treatment and one peer
+  /// normalizer. Unlike the typed read this keeps the old behaviour of
+  /// omitting an interface with no live peers, because the Interfaces page
+  /// renders peer groups only when there are peers to show.
+  static Map<String, dynamic>? wireGuardPeersPayload(
+    Map<String, WireGuardLiveInstance> instances, {
+    required String interface,
+  }) {
+    final wireguardData = <String, dynamic>{};
+    for (final entry in instances.entries) {
+      final peers = <String, dynamic>{};
+      for (final peer in entry.value.peers) {
+        peers[peer.publicKey] = wireGuardPeer(peer.publicKey, {
+          'name': ?peer.name,
+          'endpoint': peer.endpoint,
+          'latest_handshake': peer.lastHandshake,
+          'allowed_ips': peer.allowedIps,
+          'transfer_rx': ?peer.transferRx,
+          'transfer_tx': ?peer.transferTx,
+          'persistent_keepalive': ?peer.persistentKeepalive,
+        });
+      }
+      if (peers.isEmpty) continue;
+      wireguardData[entry.key] = {'interface': entry.key, 'peers': peers};
+    }
+    if (interface.isEmpty) return wireguardData;
+    final target = wireguardData[interface];
+    return target is Map<String, dynamic> ? target : null;
   }
 
   /// One peer from `luci.wireguard getWgInstances`, as the Interfaces page
@@ -949,64 +1138,191 @@ class RealApiService implements IApiService {
     int? count(Object? v) => v is num ? v.toInt() : int.tryParse('$v');
     final name = raw['name']?.toString().trim();
     final allowed = raw['allowed_ips'];
+    final endpoint = raw['endpoint']?.toString();
     return {
       'public_key': publicKey,
-      'endpoint': raw['endpoint'] ?? 'N/A',
-      'last_handshake': count(raw['latest_handshake']) ?? 0,
+      'endpoint': endpoint != null && endpoint.isNotEmpty ? endpoint : 'N/A',
+      'last_handshake':
+          count(raw['latest_handshake']) ?? count(raw['last_handshake']) ?? 0,
       if (name != null && name.isNotEmpty) 'name': name,
-      'allowed_ips': <String>[
-        if (allowed is List)
-          for (final ip in allowed)
-            if ('$ip'.trim().isNotEmpty && '$ip'.trim() != '(none)')
-              '$ip'.trim(),
-      ],
+      'allowed_ips': normalizeAllowedIps(allowed),
       'transfer_rx': ?count(raw['transfer_rx']),
       'transfer_tx': ?count(raw['transfer_tx']),
     };
   }
 
-  Map<String, dynamic>? _parseWireGuardFromInstances(
-    Map<String, dynamic> data,
-    String targetInterface,
+  /// Normalizes the two response shapes of `luci.wireguard.getWgInstances`
+  /// into `name -> live instance`.
+  ///
+  /// Real LuCI (ucode): a map keyed by interface name, `peers` is a **list**
+  /// of maps carrying `public_key`, and the handshake field is
+  /// `latest_handshake`. Older mock/repo shape: a map of public key ->
+  /// peer with `last_handshake`. Both are accepted, peer keys fall back to
+  /// the map key, zero-peer interfaces are kept (with metadata), and
+  /// `(none)` / empty entries are dropped from `allowed_ips` and
+  /// `endpoint`.
+  static Map<String, WireGuardLiveInstance> parseWireGuardInstances(
+    dynamic data,
   ) {
-    final wireguardData = <String, dynamic>{};
-
-    data.forEach((key, value) {
-      if (value is Map<String, dynamic>) {
-        // Look for peers in the interface data
-        final peers = <String, dynamic>{};
-
-        // The structure might have peers in different formats
-        if (value['peers'] is List) {
-          final peersList = value['peers'] as List;
-          for (final peer in peersList) {
-            if (peer is Map<String, dynamic>) {
-              final publicKey = peer['public_key'] as String?;
-              if (publicKey != null) {
-                peers[publicKey] = wireGuardPeer(publicKey, peer);
-              }
-            }
-          }
-        } else if (value['peers'] is Map<String, dynamic>) {
-          final peersMap = value['peers'] as Map<String, dynamic>;
-          peersMap.forEach((peerKey, peerData) {
-            if (peerData is Map<String, dynamic>) {
-              peers[peerKey] = wireGuardPeer(peerKey, peerData);
-            }
-          });
-        }
-
-        if (peers.isNotEmpty) {
-          wireguardData[key] = {'interface': key, 'peers': peers};
-        }
-      }
-    });
-
-    if (targetInterface.isEmpty) {
-      return wireguardData;
-    } else {
-      return wireguardData[targetInterface];
+    // A successful `getWgInstances` is always a JSON object keyed by
+    // interface name (an empty `{}` means "no interfaces"). Any other shape
+    // is a parse failure, not a valid empty answer: the capability probe
+    // must surface it as probeFailed rather than marking the module present.
+    if (data is! Map) {
+      throw const FormatException('getWgInstances: expected an object');
     }
+    final out = <String, WireGuardLiveInstance>{};
+
+    for (final entry in data.entries) {
+      final name = entry.key.toString();
+      final raw = entry.value;
+      if (raw is! Map) {
+        throw FormatException(
+          'getWgInstances: interface "$name" is not an object',
+        );
+      }
+      final map = Map<String, dynamic>.from(raw);
+
+      final rawPeers = map['peers'];
+      final peers = <String, WireGuardLivePeer>{};
+      if (rawPeers is List) {
+        for (final peer in rawPeers) {
+          if (peer is! Map) {
+            throw const FormatException(
+              'getWgInstances: peer is not an object',
+            );
+          }
+          final peerMap = Map<String, dynamic>.from(peer);
+          final key = _nonEmptyString(peerMap['public_key']);
+          if (key == null) {
+            // Malformed peer entry: skip it rather than failing the whole
+            // instance. Callers see fewer peers; the section stays usable.
+            continue;
+          }
+          if (peers.containsKey(key)) continue;
+          peers[key] = _parseLivePeer(key, peerMap);
+        }
+      } else if (rawPeers is Map) {
+        for (final peerEntry in rawPeers.entries) {
+          final peer = peerEntry.value;
+          if (peer is! Map) {
+            throw const FormatException(
+              'getWgInstances: legacy peer entry is not an object',
+            );
+          }
+          final peerMap = Map<String, dynamic>.from(peer);
+          final key =
+              _nonEmptyString(peerMap['public_key']) ??
+              _nonEmptyString(peerEntry.key.toString());
+          if (key == null || peers.containsKey(key)) continue;
+          peers[key] = _parseLivePeer(key, peerMap);
+        }
+      } else if (rawPeers != null) {
+        throw const FormatException(
+          'getWgInstances: peers is not a list or object',
+        );
+      }
+
+      final instanceName =
+          _nonEmptyString(map['interface']) ??
+          _nonEmptyString(map['name']) ??
+          name;
+      out[instanceName] = WireGuardLiveInstance(
+        name: instanceName,
+        publicKey: _nonEmptyString(map['public_key']),
+        listenPort: _parseInt(map['listen_port']),
+        fwmark: _normalizeFwmark(map['fwmark']),
+        peers: List.unmodifiable(peers.values),
+      );
+    }
+    return out;
+  }
+
+  /// Normalizes `fwmark` values: `off`, `(none)`, `""` and `0`/`0x0` mean
+  /// "unset" (null).
+  static String? _normalizeFwmark(Object? value) {
+    final text = _nonEmptyString(value)?.toLowerCase();
+    if (text == null ||
+        text == 'off' ||
+        text == '(none)' ||
+        text == '0' ||
+        text == '0x0') {
+      return null;
+    }
+    return _nonEmptyString(value);
+  }
+
+  /// Normalizes an `allowed_ips` value: accepts a list of CIDRs or a single
+  /// scalar string (possibly space-separated, as UCI stores list options).
+  static List<String> normalizeAllowedIps(Object? allowed) {
+    final out = <String>[];
+    Iterable<String> tokens;
+    if (allowed is List) {
+      tokens = [
+        for (final item in allowed)
+          if (item != null) item.toString(),
+      ];
+    } else if (allowed is String) {
+      tokens = allowed.split(RegExp(r'\s+'));
+    } else {
+      tokens = const [];
+    }
+    for (final token in tokens) {
+      for (final part in token.trim().split(RegExp(r'\s+'))) {
+        final s = part.trim();
+        if (s.isEmpty || s == '(none)' || s == 'N/A') continue;
+        out.add(s);
+      }
+    }
+    return out;
+  }
+
+  static WireGuardLivePeer _parseLivePeer(
+    String publicKey,
+    Map<String, dynamic> raw,
+  ) {
+    final allowed = raw['allowed_ips'];
+    final endpoint = raw['endpoint']?.toString().trim();
+    return WireGuardLivePeer(
+      publicKey: publicKey,
+      name: _nonEmptyString(raw['name']),
+      endpoint:
+          endpoint == null ||
+              endpoint.isEmpty ||
+              endpoint == '(none)' ||
+              endpoint == 'N/A'
+          ? null
+          : endpoint,
+      allowedIps: List.unmodifiable(normalizeAllowedIps(allowed)),
+      lastHandshake:
+          _parseInt(raw['latest_handshake']) ??
+          _parseInt(raw['last_handshake']) ??
+          0,
+      transferRx: _parseInt(raw['transfer_rx']),
+      transferTx: _parseInt(raw['transfer_tx']),
+      persistentKeepalive: _parseKeepalive(raw['persistent_keepalive']),
+    );
+  }
+
+  static String? _nonEmptyString(Object? value) {
+    if (value == null) return null;
+    final text = value.toString().trim();
+    return text.isEmpty ? null : text;
+  }
+
+  static int? _parseInt(Object? value) {
+    if (value == null) return null;
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    return int.tryParse(value.toString().trim());
+  }
+
+  static int? _parseKeepalive(Object? value) {
+    if (value == null) return null;
+    if (value is num) return value.toInt();
+    final text = value.toString().trim().toLowerCase();
+    if (text.isEmpty || text == 'off') return null;
+    return int.tryParse(text);
   }
 
   @override
