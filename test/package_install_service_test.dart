@@ -420,6 +420,37 @@ void main() {
         isFalse,
       );
     });
+
+    test('helperCommandFor is manager-agnostic and never guesses opkg', () {
+      expect(
+        PackageInstallService.helperCommandFor('luci-proto-wireguard'),
+        '/usr/libexec/package-manager-call install luci-proto-wireguard',
+      );
+      expect(
+        PackageInstallService.helperCommandFor('sqm-scripts'),
+        isNot(contains('opkg')),
+      );
+      expect(
+        PackageInstallService.helperCommandFor('bad; rm -rf /'),
+        'bad; rm -rf /',
+      );
+    });
+
+    test('install honors a known denied ACL without an RPC call', () async {
+      final api = _RecordingApi();
+      final service = PackageInstallService(api);
+      final result = await service.install(
+        _session,
+        'luci-proto-wireguard',
+        manager: PackageManager.apk,
+        ubusAcl: const {
+          'uci': {'*'},
+        },
+      );
+      expect(result.kind, PackageInstallOutcomeKind.needsManualInstall);
+      expect(result.needsManual, isTrue);
+      expect(api.calls, isEmpty);
+    });
   });
 
   group('PackageInstallController', () {

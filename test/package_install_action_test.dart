@@ -313,12 +313,18 @@ void main() {
       find.textContaining('not allowed to run the package manager'),
       findsOneWidget,
     );
-    expect(find.text('apk add luci-proto-wireguard'), findsOneWidget);
+    // The manual hint copies the ACL helper command, not a root-only
+    // `apk add` invocation.
+    const helper =
+        '/usr/libexec/package-manager-call install '
+        'luci-proto-wireguard';
+    expect(find.text(helper), findsOneWidget);
+    expect(find.text('apk add luci-proto-wireguard'), findsNothing);
     expect(find.text('Copy command'), findsOneWidget);
 
     await tester.tap(find.text('Copy command'));
     await tester.pumpAndSettle();
-    expect(copied, ['apk add luci-proto-wireguard']);
+    expect(copied, [helper]);
     // Copy feedback is not behind the modal: the dialog closed, and the
     // snackbar is now visible.
     expect(find.byType(AlertDialog), findsNothing);
@@ -347,7 +353,15 @@ void main() {
       find.textContaining('not allowed to run the package manager'),
       findsOneWidget,
     );
-    expect(find.text('apk add luci-proto-wireguard'), findsOneWidget);
+    // Restricted ACL: the hint offers the manager-agnostic ACL helper, not a
+    // direct manager binary command that may require root.
+    expect(
+      find.text(
+        '/usr/libexec/package-manager-call install luci-proto-wireguard',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('apk add luci-proto-wireguard'), findsNothing);
     expect(find.text('Copy command'), findsOneWidget);
   });
 

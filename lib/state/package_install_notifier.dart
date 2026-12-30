@@ -56,10 +56,12 @@ class PackageInstallController {
     final target = session ?? _ref.read(sessionProvider);
     if (service == null || target == null) return null;
     final manager = _ref.read(packageManagerProvider);
+    final acl = _ref.read(capabilitiesProvider).value?.ubusAcl;
     return service.install(
       target,
       package,
       manager: manager,
+      ubusAcl: acl,
       binaryPath: binaryPath,
     );
   }

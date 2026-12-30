@@ -7,6 +7,7 @@ import 'package:luci_mobile/services/uci_changeset_service.dart';
 import 'package:luci_mobile/state/app_state_provider.dart';
 import 'package:luci_mobile/state/apply_lock.dart';
 import 'package:luci_mobile/state/feature_providers.dart';
+import 'package:luci_mobile/state/router_session.dart';
 import 'package:luci_mobile/utils/logger.dart';
 
 /// Stages and applies [ops] on the selected router.
@@ -22,6 +23,7 @@ Future<ApplyOutcome?> applyUciOperations(
   BuildContext? context,
   void Function(ApplyPhase phase, Duration remaining)? onPhase,
   bool refreshDashboard = false,
+  RouterSession? expectedSession,
 }) async {
   if (ops.isEmpty) return null;
   final service = ref.read(uciChangesetServiceProvider);
@@ -33,6 +35,23 @@ Future<ApplyOutcome?> applyUciOperations(
   // is awaited, they must not land on whichever router is selected by then.
   final queuedFor = ref.read(sessionProvider);
   if (queuedFor == null) return null;
+  // A caller that planned against an earlier session/router refuses to apply
+  // if the session moved on before staging began (not just a different
+  // router but a different login/token, since section names and pending
+  // changes were read under that session).
+  if (expectedSession != null &&
+      (queuedFor.routerId != expectedSession.routerId ||
+          queuedFor.token != expectedSession.token)) {
+    Logger.warning('Refusing to apply: session changed since planning');
+    return ApplyOutcome(
+      phase: ApplyPhase.failed,
+      applied: const UciChangeSet.empty(),
+      error: StateError(
+        'The router session changed before the change was applied. '
+        'Refresh and try again.',
+      ),
+    );
+  }
 
   final (mode, verified) = await _applyMode(ref);
   // `uci.apply` is global, so the service needs to know which configs are

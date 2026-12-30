@@ -195,7 +195,12 @@ void main() {
         },
       });
       final t = config.tunnels.single;
-      expect(t.listenPort, wireGuardDefaultListenPort);
+      // listen_port absent in UCI is not silently claimed as 51820: the
+      // configured port is null (unknown), while the effective port helper
+      // still falls back for display/compat.
+      expect(t.listenPort, isNull);
+      expect(t.listenPortKnown, isFalse);
+      expect(t.effectiveListenPort, wireGuardDefaultListenPort);
       expect(t.disabled, isTrue);
       expect(t.nohostroute, isTrue);
       expect(t.addresses, isEmpty);

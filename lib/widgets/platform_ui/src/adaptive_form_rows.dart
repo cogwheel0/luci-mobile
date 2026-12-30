@@ -262,6 +262,26 @@ class _RowLabel extends StatelessWidget {
   );
 }
 
+/// The label/value pair of an iOS form row: the label takes at most half the
+/// row and wraps, the value fills the rest. Uses [Flex] rather than a
+/// LayoutBuilder so it reports intrinsic sizes inside a Material dialog's
+/// [IntrinsicWidth].
+class _LabelValueRow extends StatelessWidget {
+  const _LabelValueRow({required this.label, required this.value});
+
+  final Widget label;
+  final Widget value;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    children: [
+      Flexible(flex: 1, child: label),
+      const SizedBox(width: 16),
+      Expanded(flex: 1, child: value),
+    ],
+  );
+}
+
 /// iOS's body text, 17 point with its own tracking: the Material text
 /// style these rows would otherwise inherit spaces letters further apart.
 TextStyle _bodyStyle(BuildContext context) =>
@@ -517,25 +537,13 @@ class _AdaptiveFormTextFieldState extends State<AdaptiveFormTextField> {
                   child: Semantics(
                     label: widget.error,
                     hint: widget.error == null ? widget.helper : null,
-                    child: LayoutBuilder(
-                      builder: (context, constraints) => Row(
-                        children: [
-                          ConstrainedBox(
-                            // A long label wraps rather than squeezing the
-                            // value out.
-                            constraints: BoxConstraints(
-                              maxWidth: constraints.maxWidth * 0.5,
-                            ),
-                            child: _RowLabel(
-                              widget.label,
-                              error: widget.error != null,
-                              enabled: enabled,
-                            ),
-                          ),
-                          const SizedBox(width: 16),
-                          Expanded(child: _field(context)),
-                        ],
+                    child: _LabelValueRow(
+                      label: _RowLabel(
+                        widget.label,
+                        error: widget.error != null,
+                        enabled: enabled,
                       ),
+                      value: _field(context),
                     ),
                   ),
                 ),
@@ -675,55 +683,37 @@ class _AdaptiveFormPickerState<T> extends State<AdaptiveFormPicker<T>> {
           constraints: BoxConstraints(minHeight: _rowHeight),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-            child: LayoutBuilder(
-              builder: (context, constraints) => Row(
-                children: [
-                  ConstrainedBox(
-                    // A long label, or large text, wraps rather than pushing
-                    // the choice out of the row.
-                    constraints: BoxConstraints(
-                      maxWidth: constraints.maxWidth * 0.5,
-                    ),
-                    child: _RowLabel(
-                      label,
-                      error: error != null,
-                      enabled: enabled,
-                    ),
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: Align(
-                      alignment: AlignmentDirectional.centerEnd,
-                      child: Row(
-                        key: _anchor,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              _current?.label ?? hint ?? '',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              textAlign: TextAlign.end,
-                              style: _bodyStyle(context).copyWith(
-                                color: enabled
-                                    ? secondary
-                                    : CupertinoColors.tertiaryLabel.resolveFrom(
-                                        context,
-                                      ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Icon(
-                            CupertinoIcons.chevron_up_chevron_down,
-                            size: 15,
-                            color: secondary,
-                          ),
-                        ],
+            child: _LabelValueRow(
+              label: _RowLabel(label, error: error != null, enabled: enabled),
+              value: Align(
+                alignment: AlignmentDirectional.centerEnd,
+                child: Row(
+                  key: _anchor,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        _current?.label ?? hint ?? '',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.end,
+                        style: _bodyStyle(context).copyWith(
+                          color: enabled
+                              ? secondary
+                              : CupertinoColors.tertiaryLabel.resolveFrom(
+                                  context,
+                                ),
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 6),
+                    Icon(
+                      CupertinoIcons.chevron_up_chevron_down,
+                      size: 15,
+                      color: secondary,
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -1161,26 +1151,22 @@ class AdaptiveFormValueRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (!PlatformUiCapabilities.isIOS) {
+      // No LayoutBuilder here: this row sits inside a Material dialog's
+      // IntrinsicWidth, which cannot measure LayoutBuilder children. Flexible
+      // lets a long label wrap instead of overflowing.
       return MergeSemantics(
-        child: LayoutBuilder(
-          builder: (context, constraints) => Row(
-            children: [
-              ConstrainedBox(
-                // A long label wraps rather than overflowing the row.
-                constraints: BoxConstraints(
-                  maxWidth: constraints.maxWidth * 0.5,
-                ),
-                child: Text(label),
+        child: Row(
+          children: [
+            Flexible(flex: 2, child: Text(label)),
+            const SizedBox(width: 16),
+            Expanded(
+              flex: 3,
+              child: _value(
+                context,
+                valueColor == null ? null : TextStyle(color: valueColor),
               ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: _value(
-                  context,
-                  valueColor == null ? null : TextStyle(color: valueColor),
-                ),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       );
     }

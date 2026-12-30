@@ -50,7 +50,7 @@ class WireGuardTunnel {
     this.description,
     this.publicKey,
     this.privateKey,
-    this.listenPort = wireGuardDefaultListenPort,
+    this.listenPort,
     this.addresses = const [],
     this.mtu,
     this.fwmark,
@@ -86,7 +86,10 @@ class WireGuardTunnel {
   /// Server private key, as stored in UCI. Never printed by [toString].
   final String? privateKey;
 
-  final int listenPort;
+  /// Configured `listen_port`, or null when UCI has no `listen_port` (the
+  /// kernel default is 51820 but the port is not explicitly configured).
+  /// [effectiveListenPort] falls back to [wireGuardDefaultListenPort].
+  final int? listenPort;
   final List<String> addresses;
   final int? mtu;
   final String? fwmark;
@@ -119,7 +122,12 @@ class WireGuardTunnel {
 
   /// Listen port the kernel actually bound, falling back to the configured
   /// one.
-  int get effectiveListenPort => live?.listenPort ?? listenPort;
+  int get effectiveListenPort =>
+      live?.listenPort ?? listenPort ?? wireGuardDefaultListenPort;
+
+  /// True when the listen port is explicitly known from UCI or live state
+  /// (not merely the implicit 51820 default).
+  bool get listenPortKnown => live?.listenPort != null || listenPort != null;
 
   /// Peers with a recent-or-any live handshake, i.e. configured peers that
   /// the kernel also reports.
@@ -291,12 +299,13 @@ class WireGuardPeerStatus {
     bool? disabled,
     WireGuardPeerOrigin? origin,
     WireGuardLivePeer? live,
+    bool clearPrivateKey = false,
   }) => WireGuardPeerStatus(
     publicKey: publicKey ?? this.publicKey,
     section: section ?? this.section,
     interfaceSection: interfaceSection ?? this.interfaceSection,
     description: description ?? this.description,
-    privateKey: privateKey ?? this.privateKey,
+    privateKey: clearPrivateKey ? null : (privateKey ?? this.privateKey),
     presharedKey: presharedKey ?? this.presharedKey,
     allowedIps: allowedIps ?? this.allowedIps,
     routeAllowedIps: routeAllowedIps ?? this.routeAllowedIps,
@@ -605,7 +614,7 @@ class WireGuardConfig {
         WireGuardTunnel(
           name: instance.name,
           publicKey: instance.publicKey,
-          listenPort: instance.listenPort ?? wireGuardDefaultListenPort,
+          listenPort: instance.listenPort,
           live: instance,
           peers: [
             for (final p in instance.peers)
@@ -666,7 +675,7 @@ class _TunnelBuilder {
     description: description,
     publicKey: publicKey,
     privateKey: privateKey,
-    listenPort: listenPort ?? wireGuardDefaultListenPort,
+    listenPort: listenPort,
     addresses: addresses,
     mtu: mtu,
     fwmark: fwmark,

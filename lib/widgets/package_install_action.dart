@@ -127,10 +127,14 @@ class _PackageInstallActionState extends ConsumerState<PackageInstallAction> {
 
     final manager = ref.read(packageManagerProvider);
     final caps = ref.read(capabilitiesProvider).value;
+    // Manager-specific text for the in-app confirmation; the manual hint
+    // always uses the manager-agnostic ACL helper command (which works for
+    // both apk and opkg and does not require root/direct manager binaries).
     final command = PackageInstallService.displayCommandFor(
       package,
       manager: manager,
     );
+    final helperCommand = PackageInstallService.helperCommandFor(package);
     final canTry =
         manager != null &&
         (caps == null || canOfferInAppInstall(caps, package));
@@ -139,11 +143,7 @@ class _PackageInstallActionState extends ConsumerState<PackageInstallAction> {
       final hint = manager == null
           ? l10n.installUnknownManagerHint
           : l10n.installPermissionHint;
-      await _showManual(
-        command: command,
-        reason: hint,
-        managerKnown: manager != null,
-      );
+      await _showManual(command: helperCommand, reason: hint);
       return;
     }
 
@@ -173,7 +173,7 @@ class _PackageInstallActionState extends ConsumerState<PackageInstallAction> {
       if (result == null) {
         // No active session/API: fall back to the manual hint, not a spinner.
         setState(() => _busy = false);
-        await _showManual(command: command, reason: null, managerKnown: true);
+        await _showManual(command: helperCommand, reason: null);
         return;
       }
       if (result.succeeded) {
@@ -203,9 +203,8 @@ class _PackageInstallActionState extends ConsumerState<PackageInstallAction> {
       if (result.needsManual) {
         setState(() => _busy = false);
         await _showManual(
-          command: result.command.display,
+          command: helperCommand,
           reason: l10n.installPermissionHint,
-          managerKnown: true,
           detail: result.message,
         );
         return;
@@ -301,7 +300,6 @@ class _PackageInstallActionState extends ConsumerState<PackageInstallAction> {
   Future<void> _showManual({
     required String command,
     required String? reason,
-    required bool managerKnown,
     String? detail,
   }) async {
     if (!widget.compact) {

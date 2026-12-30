@@ -310,11 +310,32 @@ class PackageInstallService {
     return PackageInstallCommand.forUnknownManager(package).display;
   }
 
+  /// The manager-agnostic ACL helper command for [package]:
+  /// `/usr/libexec/package-manager-call install <pkg>`.
+  ///
+  /// Used for manual-install hints when this login cannot run the package
+  /// manager in-app (restricted ACL or unknown manager). Unlike the direct
+  /// `apk`/`opkg` commands, the helper works for both managers, is the path
+  /// the stock ACL grants `file.exec` for, and needs no root/manager guess.
+  /// Returns [package] unchanged when the name is unsafe.
+  static String helperCommandFor(String package) {
+    if (!isValidPackageName(package)) return package;
+    return '$packageManagerCallPath install $package';
+  }
+
   /// Runs the install for [package].
   ///
   /// [manager] comes from [managerFromFeatures]; when null (features loading,
   /// failed or absent) the call is `unsupported` with the manual hint — never
   /// a guessed opkg call. [binaryPath] overrides the helper path.
+  ///
+  /// [ubusAcl] is the session's ACL map when known. The same policy as
+  /// [canOfferInAppInstall] / [likelyAllowed] applies: when the ACL explicitly
+  /// denies `file.exec`, the call is reported `needsManualInstall` without
+  /// touching the router (the caller's Install button is already hidden in
+  /// that case; direct service callers get the same answer instead of an RPC
+  /// round-trip). An unknown (null) ACL still lets the call through, matching
+  /// the UI policy.
   ///
   /// Never throws for router-side failures: permission, missing exec and
   /// non-zero exits all come back as a [PackageInstallResult] the UI can act
@@ -323,6 +344,7 @@ class PackageInstallService {
     RouterSession session,
     String package, {
     PackageManager? manager,
+    Map<String, Set<String>>? ubusAcl,
     String? binaryPath,
   }) async {
     if (manager == null) {
@@ -343,6 +365,13 @@ class PackageInstallService {
       manager: manager,
       binaryPath: binaryPath,
     );
+    if (!likelyAllowed(acl: ubusAcl)) {
+      return PackageInstallResult(
+        kind: PackageInstallOutcomeKind.needsManualInstall,
+        command: command,
+        message: 'This account is not allowed to run the package manager.',
+      );
+    }
 
     dynamic result;
     try {
