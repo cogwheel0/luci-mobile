@@ -177,6 +177,9 @@ class _GateBody extends ConsumerWidget {
     final l10n = context.l10n;
     final missing = gate.reason == UnavailableReason.missingPackage;
     final package = gate.requiredPackage ?? wireGuardRequiredPackage;
+    // Captured while mounted: the container stays valid after this widget
+    // unmounts, so the post-install callbacks still work if the user left.
+    final container = ProviderScope.containerOf(context, listen: false);
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.all(LuciSpacing.xl),
@@ -207,18 +210,21 @@ class _GateBody extends ConsumerWidget {
                 PackageInstallAction(
                   package: package,
                   onInstalled: () {
-                    ref.invalidate(capabilitiesProvider);
-                    invalidateWireGuard(ref);
+                    container.invalidate(capabilitiesProvider);
+                    invalidateWireGuard(container);
                   },
                   onCheckAgain: () {
-                    ref.invalidate(capabilitiesProvider);
-                    invalidateWireGuard(ref);
+                    container.invalidate(capabilitiesProvider);
+                    invalidateWireGuard(container);
                   },
                 ),
               ],
               const SizedBox(height: LuciSpacing.md),
               AdaptiveButton(
-                onPressed: () => ref.invalidate(capabilitiesProvider),
+                onPressed: () {
+                  container.invalidate(capabilitiesProvider);
+                  invalidateWireGuard(container);
+                },
                 label: l10n.recheck,
                 style: AdaptiveButtonStyle.plain,
                 minSize: const Size(48, 48),

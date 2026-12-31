@@ -65,6 +65,26 @@ abstract class IApiService {
     required bool useHttps,
     BuildContext? context,
   });
+
+  /// Raw `network.interface dump` payload (`{'interface': [...]}`), used to
+  /// read the administrative `up` state of network interfaces.
+  Future<Map<String, dynamic>> networkInterfaceDump({
+    required String ipAddress,
+    required String sysauth,
+    required bool useHttps,
+    BuildContext? context,
+  });
+
+  /// Lists the ubus objects registered on the router via the LuCI proxy's
+  /// JSON-RPC `list` method (which needs no ACL grant). Used to tell "the
+  /// object is not registered" (missing package) apart from "the session is
+  /// not allowed to call it" when a `call` is rejected with Access denied.
+  Future<Set<String>> ubusListObjects({
+    required String ipAddress,
+    required String sysauth,
+    required bool useHttps,
+    BuildContext? context,
+  });
   Future<Map<String, Set<String>>> fetchAssociatedStations();
   Future<List<String>> fetchAssociatedStationsWithContext({
     required String ipAddress,

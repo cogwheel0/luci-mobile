@@ -559,7 +559,7 @@
   "addresses": "Indirizzi",
   "mtu": "MTU",
   "peers": "Peer",
-  "peerCount": "{count, plural, one{1 peer} other{{count} peer}}",
+  "peerCount": "{count, plural, one{{count} peer} other{{count} peer}}",
   "connectedPeersCount": "{connected} di {total} connessi",
   "interfaceUp": "Attivo",
   "interfaceDown": "Inattivo",

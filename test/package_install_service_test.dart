@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -48,15 +50,17 @@ class _RecordingApi extends MockApiService {
     final isUpdate = params.isNotEmpty && params.first == 'update';
     if (isUpdate) {
       if (failUpdate) {
-        throw updateError ??
-            [
-              0,
-              {
-                'code': 1,
-                'stdout': '',
-                'stderr': 'Collected errors: update failed',
-              },
-            ];
+        if (updateError != null) throw updateError!;
+        return [
+          0,
+          {
+            'code': 0,
+            'stdout':
+                '{"code":1,"pkmcmd":"update","stdout":"",'
+                '"stderr":"Collected errors: update failed"}',
+            'stderr': '',
+          },
+        ];
       }
       return [
         0,
@@ -333,6 +337,48 @@ void main() {
       expect(api.calls.map((c) => c.$2).toList(), [
         ['update'],
       ]);
+    });
+
+    test('an update error exception still stops before install', () async {
+      final api = _RecordingApi()
+        ..failUpdate = true
+        ..updateError = Exception(
+          'file.exec failed: Collected errors: update failed',
+        );
+      final result = await PackageInstallService(
+        api,
+      ).install(_session, 'luci-proto-wireguard', manager: PackageManager.opkg);
+      expect(result.kind, PackageInstallOutcomeKind.failed);
+      expect(api.calls.map((c) => c.$2).toList(), [
+        ['update'],
+      ]);
+    });
+
+    test('ubus request timeout (status 7) is uncertain, not failed', () async {
+      final api = _RecordingApi()
+        ..error = const RpcException(
+          object: 'file',
+          method: 'exec',
+          status: 7,
+          detail: 'Request timed out',
+        );
+      final result = await PackageInstallService(
+        api,
+      ).install(_session, 'luci-proto-wireguard', manager: PackageManager.apk);
+      expect(result.kind, PackageInstallOutcomeKind.uncertain);
+    });
+
+    test('a dropped connection is uncertain, not failed', () async {
+      final api = _RecordingApi()
+        ..error = DioException(
+          requestOptions: RequestOptions(path: '/cgi-bin/luci/admin/ubus'),
+          type: DioExceptionType.unknown,
+          error: const SocketException('Connection reset by peer'),
+        );
+      final result = await PackageInstallService(
+        api,
+      ).install(_session, 'luci-proto-wireguard', manager: PackageManager.apk);
+      expect(result.kind, PackageInstallOutcomeKind.uncertain);
     });
 
     test('a receive timeout during install is uncertain, not failed', () async {

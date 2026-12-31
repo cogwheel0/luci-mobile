@@ -407,6 +407,54 @@ class MockApiService implements IApiService {
   }
 
   @override
+  Future<Map<String, dynamic>> networkInterfaceDump({
+    required String ipAddress,
+    required String sysauth,
+    required bool useHttps,
+    BuildContext? context,
+  }) async {
+    final result = await call(
+      ipAddress,
+      sysauth,
+      useHttps,
+      object: 'network.interface',
+      method: 'dump',
+      params: const {},
+    );
+    if (result is List && result.length > 1 && result[0] == 0) {
+      final data = result[1];
+      if (data is Map) return Map<String, dynamic>.from(data);
+    }
+    throw const RpcException(
+      object: 'network.interface',
+      method: 'dump',
+      detail: 'invalid response',
+    );
+  }
+
+  @override
+  Future<Set<String>> ubusListObjects({
+    required String ipAddress,
+    required String sysauth,
+    required bool useHttps,
+    BuildContext? context,
+  }) async {
+    await Future.delayed(const Duration(milliseconds: 50));
+    final objects = <String>{
+      'uci',
+      'system',
+      'iwinfo',
+      'luci-rpc',
+      'luci',
+      'rc',
+      'file',
+      'network.interface',
+    };
+    if (!_wireGuardModuleMissing) objects.add('luci.wireguard');
+    return objects;
+  }
+
+  @override
   Future<Map<String, WireGuardLiveInstance>> fetchWireGuardInstances({
     required String ipAddress,
     required String sysauth,

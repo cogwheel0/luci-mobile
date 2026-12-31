@@ -184,7 +184,17 @@ class CapabilityService {
         // failed probe, not a missing package, so no install is offered.
         return WireGuardModuleState.missing;
       }
-      if (e.isAccessDenied) return WireGuardModuleState.denied;
+      if (e.isAccessDenied) {
+        // LuCI's `/admin/ubus` proxy checks `ubus_access` before it looks
+        // the object up, so an ACL that does not grant
+        // `luci.wireguard.getWgInstances` yields Access denied even when
+        // `luci-proto-wireguard` is not installed. Probe the registered
+        // object list (no ACL grant needed) to tell the two apart.
+        final present = await _wireGuardObjectRegistered(session);
+        if (present == false) return WireGuardModuleState.missing;
+        // Null (list unavailable) or present: keep the denial.
+        return WireGuardModuleState.denied;
+      }
       Logger.exception('Capability probe: luci.wireguard failed', e, stack);
       return WireGuardModuleState.probeFailed;
     } catch (e, stack) {
@@ -193,6 +203,22 @@ class CapabilityService {
       // API layer with no status, which falls here as probeFailed.
       Logger.exception('Capability probe: luci.wireguard failed', e, stack);
       return WireGuardModuleState.probeFailed;
+    }
+  }
+
+  /// Whether `luci.wireguard` is registered on the router. Null when the
+  /// object list could not be read (old proxy, transport failure).
+  Future<bool?> _wireGuardObjectRegistered(RouterSession session) async {
+    try {
+      final objects = await _api.ubusListObjects(
+        ipAddress: session.ipAddress,
+        sysauth: session.sysauth,
+        useHttps: session.useHttps,
+      );
+      return objects.contains('luci.wireguard');
+    } catch (e, stack) {
+      Logger.exception('Capability probe: ubus.list failed', e, stack);
+      return null;
     }
   }
 

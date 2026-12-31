@@ -41,6 +41,23 @@ class _FakeApi extends MockApiService {
     },
   };
   Map<String, dynamic>? live;
+  Map<String, dynamic>? interfaceDump = {
+    'interface': [
+      {'interface': 'wg0', 'up': true},
+    ],
+  };
+  Object? interfaceDumpError;
+
+  @override
+  Future<Map<String, dynamic>> networkInterfaceDump({
+    required String ipAddress,
+    required String sysauth,
+    required bool useHttps,
+    BuildContext? context,
+  }) async {
+    if (interfaceDumpError != null) throw interfaceDumpError!;
+    return interfaceDump ?? const {};
+  }
 
   int networkCalls = 0;
   int liveCalls = 0;
@@ -159,6 +176,12 @@ class _ConcurrentApi extends _FakeApi {
   }
 }
 
+class _DumpErrorApi extends _FakeApi {
+  _DumpErrorApi() {
+    interfaceDumpError = Exception('denied');
+  }
+}
+
 ProviderContainer _container(_FakeApi api, {RouterSession? session}) {
   final container = ProviderContainer(
     overrides: [
@@ -252,6 +275,32 @@ void main() {
       expect(wg0.peers.single.transferRx, 10);
     },
   );
+
+  test('combined provider marks a kernel-present tunnel down when the '
+      'interface dump reports it down', () async {
+    final api = _FakeApi()
+      ..interfaceDump = {
+        'interface': [
+          {'interface': 'wg0', 'up': false},
+        ],
+      };
+    final container = _container(api);
+
+    final tunnels = await container.read(wireguardTunnelsProvider.future);
+    final wg0 = tunnels.single;
+    expect(wg0.isLive, isTrue);
+    expect(wg0.isUp, isFalse);
+    expect(wg0.statusKnown, isTrue);
+  });
+
+  test('combined provider falls back to live presence when the interface dump '
+      'is unavailable', () async {
+    final container = _container(_DumpErrorApi());
+
+    final tunnels = await container.read(wireguardTunnelsProvider.future);
+    expect(tunnels.single.isLive, isTrue);
+    expect(tunnels.single.isUp, isTrue);
+  });
 
   test(
     'combined provider keeps tunnels with liveUnavailable when live fails',

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -476,9 +477,45 @@ class PackageInstallService {
         receiveTimeout: timeout,
       );
     } on RpcException catch (e) {
+      // A dropped connection after the request was sent or an ubus request
+      // timeout (status 7, rpcd gives up on the command) leaves the
+      // router-side outcome unknown rather than failed.
+      if (e.status == 7 || e.status == 5) {
+        return PackageInstallResult(
+          kind: PackageInstallOutcomeKind.uncertain,
+          command: display,
+          managerKnown: managerKnown,
+          message: e.detail ?? e.toString(),
+        );
+      }
       return _fromRpcException(display, e, managerKnown: managerKnown);
+    } on SocketException catch (e) {
+      // The connection was reset/closed mid-call: the router may still be
+      // running the command.
+      return PackageInstallResult(
+        kind: PackageInstallOutcomeKind.uncertain,
+        command: display,
+        managerKnown: managerKnown,
+        message: userFacingApiError(e),
+      );
+    } on HttpException catch (e) {
+      return PackageInstallResult(
+        kind: PackageInstallOutcomeKind.uncertain,
+        command: display,
+        managerKnown: managerKnown,
+        message: userFacingApiError(e),
+      );
     } catch (e) {
       final info = describeApiError(e);
+      final dropped = e is DioException && _isDroppedConnection(e);
+      if (dropped) {
+        return PackageInstallResult(
+          kind: PackageInstallOutcomeKind.uncertain,
+          command: display,
+          managerKnown: managerKnown,
+          message: userFacingApiError(e),
+        );
+      }
       switch (info.kind) {
         case ApiErrorKind.noPermission:
           return PackageInstallResult(
@@ -579,6 +616,16 @@ class PackageInstallService {
       );
     }
     return parsed;
+  }
+
+  /// A connection that went away mid-request (reset, closed, IO error).
+  /// Connection *refused* before sending is a definite failure, not this.
+  static bool _isDroppedConnection(DioException error) {
+    if (error.type != DioExceptionType.unknown) return false;
+    final inner = error.error;
+    return inner is SocketException ||
+        inner is HttpException ||
+        inner is OSError;
   }
 
   static bool _isTimeoutError(Object error) {

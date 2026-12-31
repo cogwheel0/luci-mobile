@@ -66,6 +66,7 @@ class WireGuardTunnel {
     this.peers = const [],
     this.live,
     this.liveUnavailable = false,
+    this.linkUp,
   });
 
   /// The interface name (`wg0`). Also the UCI section name for interfaces
@@ -111,6 +112,11 @@ class WireGuardTunnel {
   /// present in `getWgInstances`.
   final WireGuardLiveInstance? live;
 
+  /// Administrative link state from `network.interface dump` (`up`), when
+  /// known. `getWgInstances` only lists interfaces present in the kernel,
+  /// which includes ones an operator lowered with `ip link set wg0 down`.
+  final bool? linkUp;
+
   /// The live status read failed (permission, transport). Distinct from a
   /// successful read that simply did not mention this interface: the UI
   /// should say "live status unavailable", not "interface is down".
@@ -141,9 +147,10 @@ class WireGuardTunnel {
 
   int get peerCount => peers.length;
 
-  /// Whether the kernel reports this interface as up. With live data, the
-  /// kernel reporting the interface means it is up.
-  bool get isUp => live != null;
+  /// Whether this interface is up. When the network interface dump reported
+  /// the link state, that wins; otherwise the kernel reporting the interface
+  /// in `getWgInstances` is the best signal available.
+  bool get isUp => linkUp ?? (live != null);
 
   /// Whether [isUp] is known. False when the live read failed and the tunnel
   /// is not confirmed by the kernel, so the UI says "Unavailable" rather than
@@ -179,6 +186,7 @@ class WireGuardTunnel {
     List<WireGuardPeerStatus>? peers,
     WireGuardLiveInstance? live,
     bool? liveUnavailable,
+    bool? linkUp,
   }) => WireGuardTunnel(
     name: name ?? this.name,
     section: section ?? this.section,
@@ -197,6 +205,7 @@ class WireGuardTunnel {
     peers: peers ?? this.peers,
     live: live ?? this.live,
     liveUnavailable: liveUnavailable ?? this.liveUnavailable,
+    linkUp: linkUp ?? this.linkUp,
   );
 
   @override
@@ -564,6 +573,7 @@ class WireGuardConfig {
     WireGuardConfig config, {
     Map<String, WireGuardLiveInstance>? live,
     bool liveUnavailable = false,
+    Map<String, bool>? interfaceUp,
   }) {
     final liveByName = live ?? const <String, WireGuardLiveInstance>{};
     final matchedLive = <String>{};
@@ -629,6 +639,11 @@ class WireGuardConfig {
         tunnel.copyWith(
           live: instance,
           liveUnavailable: liveUnavailable && instance == null,
+          linkUp: interfaceUp == null
+              ? null
+              : (interfaceUp[matchedKey] ??
+                    interfaceUp[tunnel.device] ??
+                    interfaceUp[tunnel.name]),
           peers: peers,
         ),
       );
@@ -646,6 +661,9 @@ class WireGuardConfig {
           publicKey: instance.publicKey,
           listenPort: instance.listenPort,
           live: instance,
+          linkUp: interfaceUp == null
+              ? null
+              : (interfaceUp[instance.name] ?? interfaceUp[entry.key]),
           peers: [
             for (final p in instance.peers)
               WireGuardPeerStatus(

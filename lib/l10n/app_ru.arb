@@ -559,7 +559,7 @@
   "addresses": "Адреса",
   "mtu": "MTU",
   "peers": "Пиры",
-  "peerCount": "{count, plural, one{1 пир} few{{count} пира} many{{count} пиров} other{{count} пира}}",
+  "peerCount": "{count, plural, one{{count} пир} few{{count} пира} many{{count} пиров} other{{count} пира}}",
   "connectedPeersCount": "Подключено {connected} из {total}",
   "interfaceUp": "Включён",
   "interfaceDown": "Выключен",

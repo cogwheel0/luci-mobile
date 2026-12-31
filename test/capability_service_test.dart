@@ -126,6 +126,25 @@ class _ProbeApi extends MockApiService {
   Object? wireGuardError;
   Map<String, dynamic> wireGuardData = const {};
 
+  bool? wireGuardObjectListed = true;
+  Object? objectListError;
+
+  @override
+  Future<Set<String>> ubusListObjects({
+    required String ipAddress,
+    required String sysauth,
+    required bool useHttps,
+    BuildContext? context,
+  }) async {
+    calls.add('list');
+    if (objectListError != null) throw objectListError!;
+    return {
+      'uci',
+      'system',
+      if (wireGuardObjectListed == true) 'luci.wireguard',
+    };
+  }
+
   @override
   Future<Map<String, WireGuardLiveInstance>> fetchWireGuardInstances({
     required String ipAddress,
@@ -230,6 +249,62 @@ void main() {
         caps.of(RouterFeature.wireguardManage).reason,
         UnavailableReason.noPermission,
       );
+    });
+
+    test('access denied with luci.wireguard absent from ubus list reports '
+        'missing module', () async {
+      final api = _ProbeApi()
+        ..wireGuardError = const RpcException(
+          object: 'luci.wireguard',
+          method: 'getWgInstances',
+          detail: 'Access denied',
+        )
+        ..wireGuardObjectListed = false;
+
+      final caps = await build(api).probe(_session);
+
+      expect(api.calls, contains('list'));
+      expect(caps.wireguardModule, WireGuardModuleState.missing);
+      expect(
+        caps.of(RouterFeature.wireguardInspect).reason,
+        UnavailableReason.missingPackage,
+      );
+    });
+
+    test(
+      'access denied with luci.wireguard present in ubus list stays denied',
+      () async {
+        final api = _ProbeApi()
+          ..wireGuardError = const RpcException(
+            object: 'luci.wireguard',
+            method: 'getWgInstances',
+            detail: 'Access denied',
+          )
+          ..wireGuardObjectListed = true;
+
+        final caps = await build(api).probe(_session);
+
+        expect(api.calls, contains('list'));
+        expect(caps.wireguardModule, WireGuardModuleState.denied);
+        expect(
+          caps.of(RouterFeature.wireguardInspect).reason,
+          UnavailableReason.noPermission,
+        );
+      },
+    );
+
+    test('access denied with ubus list unavailable stays denied', () async {
+      final api = _ProbeApi()
+        ..wireGuardError = const RpcException(
+          object: 'luci.wireguard',
+          method: 'getWgInstances',
+          detail: 'Access denied',
+        )
+        ..objectListError = Exception('list not supported');
+
+      final caps = await build(api).probe(_session);
+
+      expect(caps.wireguardModule, WireGuardModuleState.denied);
     });
 
     test(

@@ -90,12 +90,14 @@ final featureProvider = Provider.family<FeatureAvailability, RouterFeature>((
   feature,
 ) {
   final capabilities = ref.watch(capabilitiesProvider);
-  // Keep the previous verdict while a refresh/reload is in flight: a gate
-  // that was `missingPackage` must not briefly become `notProbed` (which
-  // would remove its Install action and lose the install outcome) while the
-  // post-install capability refresh runs. Only a provider that has never
-  // produced a value reports `notProbed`.
-  if (capabilities.isLoading && capabilities.hasValue) {
+  // Keep the previous verdict while a same-session refresh is in flight: a
+  // gate that was `missingPackage` must not briefly become `notProbed`
+  // (which would remove its Install action and lose the install outcome)
+  // while the post-install capability refresh runs. `isRefreshing` is true
+  // for `invalidateSelf` rebuilds and false for a session-switch reload, so
+  // a router switch falls through to `notProbed` instead of showing the
+  // previous router's verdict.
+  if (capabilities.isRefreshing && capabilities.hasValue) {
     return capabilities.requireValue.of(feature);
   }
   return capabilities.when(

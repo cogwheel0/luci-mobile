@@ -892,6 +892,104 @@ class RealApiService implements IApiService {
     }
   }
 
+  @override
+  Future<Map<String, dynamic>> networkInterfaceDump({
+    required String ipAddress,
+    required String sysauth,
+    required bool useHttps,
+    BuildContext? context,
+  }) async {
+    final result = await callWithContext(
+      ipAddress,
+      sysauth,
+      useHttps,
+      object: 'network.interface',
+      method: 'dump',
+      params: const {},
+      context: context,
+    );
+    if (result is List && result.length > 1 && result[0] == 0) {
+      final data = result[1];
+      if (data is Map) return Map<String, dynamic>.from(data);
+    }
+    throw const RpcException(
+      object: 'network.interface',
+      method: 'dump',
+      detail: 'invalid response',
+    );
+  }
+
+  /// Lists the ubus objects registered on the router using the LuCI proxy's
+  /// JSON-RPC `list` method, which does not consult the session ACL (unlike
+  /// `call`, where the proxy checks access before validating the object).
+  ///
+  /// The result is the object-name map from ubus `list`. A LuCI proxy that
+  /// does not support `list` (older builds) fails with an RPC error; callers
+  /// treat that as "could not determine".
+  @override
+  Future<Set<String>> ubusListObjects({
+    required String ipAddress,
+    required String sysauth,
+    required bool useHttps,
+    BuildContext? context,
+  }) async {
+    final url = _buildUrl(ipAddress, useHttps, '/cgi-bin/luci/admin/ubus');
+    final client = _createHttpClient(useHttps, ipAddress, context: context);
+    final rpcPayload = {
+      'jsonrpc': '2.0',
+      'id': 1,
+      'method': 'list',
+      'params': [sysauth],
+    };
+    try {
+      final response = await client.post(
+        url.toString(),
+        data: jsonEncode(rpcPayload),
+        options: Options(
+          headers: {'Content-Type': 'application/json'},
+          extra: {rpcCallExtra: 'ubus.list'},
+        ),
+      );
+      if (response.statusCode != 200) {
+        throw RpcException(
+          object: 'ubus',
+          method: 'list',
+          detail: 'HTTP ${response.statusCode}',
+        );
+      }
+      final decoded = response.data is String
+          ? jsonDecode(response.data as String)
+          : response.data;
+      if (decoded is! Map) {
+        throw const RpcException(
+          object: 'ubus',
+          method: 'list',
+          detail: 'invalid response',
+        );
+      }
+      if (decoded['error'] != null) {
+        final error = decoded['error'];
+        throw RpcException(
+          object: 'ubus',
+          method: 'list',
+          detail: error is Map ? error['message']?.toString() : '$error',
+        );
+      }
+      final result = decoded['result'];
+      if (result is! Map) {
+        throw const RpcException(
+          object: 'ubus',
+          method: 'list',
+          detail: 'invalid response',
+        );
+      }
+      return {for (final key in result.keys) key.toString()};
+    } on DioException catch (e, stack) {
+      Logger.exception('ubus list failed', e, stack);
+      rethrow;
+    }
+  }
+
   /// Typed live WireGuard state from `luci.wireguard.getWgInstances`.
   ///
   /// Unlike the legacy [fetchWireGuardPeers], this preserves failures: a

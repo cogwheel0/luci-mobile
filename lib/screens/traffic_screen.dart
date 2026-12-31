@@ -59,6 +59,7 @@ class _TrafficScreenState extends ConsumerState<TrafficScreen> {
     VoidCallback? onAction,
   }) {
     final package = gate.requiredPackage;
+    final container = ProviderScope.containerOf(context, listen: false);
     final showInstall =
         !gate.available &&
         gate.reason == UnavailableReason.missingPackage &&
@@ -79,12 +80,12 @@ class _TrafficScreenState extends ConsumerState<TrafficScreen> {
             child: PackageInstallAction(
               package: package,
               onInstalled: () {
-                ref.invalidate(capabilitiesProvider);
-                ref.invalidate(trafficPeriodsProvider);
+                container.invalidate(capabilitiesProvider);
+                container.invalidate(trafficPeriodsProvider);
               },
               onCheckAgain: () {
-                ref.invalidate(capabilitiesProvider);
-                ref.invalidate(trafficPeriodsProvider);
+                container.invalidate(capabilitiesProvider);
+                container.invalidate(trafficPeriodsProvider);
               },
             ),
           ),

@@ -99,6 +99,11 @@ class _PackageInstallActionState extends ConsumerState<PackageInstallAction> {
   /// package missing; shows restart-rpcd/reboot guidance and "Check again".
   bool _stillUnavailable = false;
 
+  /// True while a previous install ended uncertain (timeout/dropped
+  /// response): the router-side operation may still be running, so a second
+  /// Install is withheld until "Check again" resolves it.
+  bool _uncertain = false;
+
   /// Copy feedback announced after a clipboard copy of the command.
   bool _copyConfirmed = false;
 
@@ -164,6 +169,7 @@ class _PackageInstallActionState extends ConsumerState<PackageInstallAction> {
 
     setState(() {
       _busy = true;
+      _uncertain = false;
       _error = null;
       _detail = null;
       _commandHint = null;
@@ -205,6 +211,7 @@ class _PackageInstallActionState extends ConsumerState<PackageInstallAction> {
         if (mounted) {
           setState(() {
             _busy = false;
+            _uncertain = true;
             _stillUnavailable = true;
             _error = l10n.installUncertain;
             _detail = result.message;
@@ -298,6 +305,7 @@ class _PackageInstallActionState extends ConsumerState<PackageInstallAction> {
           caps != null && _packageStillMissing(caps, widget.package);
       setState(() {
         _busy = false;
+        _uncertain = false;
         _stillUnavailable = stillMissing;
         if (!stillMissing) {
           _error = null;
@@ -408,7 +416,7 @@ class _PackageInstallActionState extends ConsumerState<PackageInstallAction> {
       mainAxisSize: MainAxisSize.min,
       children: [
         AdaptiveButton(
-          onPressed: _busy ? null : _install,
+          onPressed: (_busy || _uncertain) ? null : _install,
           label: _busy ? l10n.installingPackage : l10n.install,
           busy: _busy,
           sfSymbol: const SFSymbol('square.and.arrow.down'),

@@ -37,9 +37,15 @@ class _GatedCaps extends CapabilityNotifier {
   RouterCapabilities initial;
   RouterCapabilities? _next;
   Completer<void>? _refreshGate;
+  bool _blockNextBuild = false;
 
   @override
   Future<RouterCapabilities> build() async {
+    final gate = _refreshGate;
+    if (_blockNextBuild && gate != null) {
+      _blockNextBuild = false;
+      await gate.future;
+    }
     final next = _next;
     if (next != null) return next;
     return initial;
@@ -49,16 +55,22 @@ class _GatedCaps extends CapabilityNotifier {
   Future<void> refresh() async {
     final gate = Completer<void>();
     _refreshGate = gate;
+    // Invalidate first, then await a fresh read so the provider is actually
+    // loading (isRefreshing, previous value retained) while the gate is held;
+    // the build waits on the gate too.
+    _blockNextBuild = true;
+    ref.invalidateSelf();
     await gate.future;
-    _next = _nextOnRelease;
+    _next = _pendingNext;
     ref.invalidateSelf();
     await future;
   }
 
-  RouterCapabilities? _nextOnRelease;
+  RouterCapabilities? _pendingNext;
+  int invalidations = 0;
 
   void release(RouterCapabilities next) {
-    _nextOnRelease = next;
+    _pendingNext = next;
     _refreshGate?.complete();
   }
 }
@@ -590,10 +602,15 @@ void main() {
                 if (gate.available) {
                   return const Text('feature available');
                 }
-                return PackageInstallAction(
-                  package: 'luci-proto-wireguard',
-                  onInstalled: () => installedCalled++,
-                );
+                // Mirrors the real WireGuard host: the action is shown only
+                // for a missing-package gate.
+                if (gate.reason == UnavailableReason.missingPackage) {
+                  return PackageInstallAction(
+                    package: 'luci-proto-wireguard',
+                    onInstalled: () => installedCalled++,
+                  );
+                }
+                return const Text('not offered');
               },
             ),
           ),
@@ -601,7 +618,7 @@ void main() {
       ),
     );
     final container = ProviderScope.containerOf(
-      tester.element(find.byType(PackageInstallAction)),
+      tester.element(find.byType(Consumer)),
     );
     await tester.runAsync(() => container.read(capabilitiesProvider.future));
     await tester.pumpAndSettle();
@@ -612,11 +629,27 @@ void main() {
     await tester.tap(dialogInstall);
     await tester.pump();
     await tester.pump();
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump();
     expect(controller.refreshStarted, isTrue);
-    // While the refresh is in flight the gate keeps its previous verdict,
-    // so the action (and its outcome) is not torn down mid-refresh.
+    // While the refresh is in flight the capability provider is loading and
+    // the gate keeps its previous missingPackage verdict, so the action (and
+    // its outcome) is not torn down mid-refresh.
+    final inFlight = container.read(capabilitiesProvider);
+    expect(inFlight.isLoading, isTrue, reason: '$inFlight');
+    expect(inFlight.isRefreshing, isTrue, reason: '$inFlight');
+    expect(
+      container.read(featureProvider(RouterFeature.wireguardInspect)).reason,
+      UnavailableReason.missingPackage,
+    );
     expect(find.byType(PackageInstallAction), findsOneWidget);
     controller.release(availableCaps);
+    await tester.pump();
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 20)),
+    );
     await tester.pumpAndSettle();
 
     expect(installedCalled, 1);
@@ -665,5 +698,43 @@ void main() {
     );
     expect(find.text('Check again'), findsOneWidget);
     expect(find.textContaining('Could not install'), findsNothing);
+  });
+
+  testWidgets('Install stays disabled after an uncertain outcome until Check '
+      'again resolves it', (tester) async {
+    PlatformUiCapabilities.debugPlatformOverride = TargetPlatform.android;
+    final controller = await _pump(
+      tester,
+      caps: _caps(),
+      outcome: _outcome(
+        PackageInstallOutcomeKind.uncertain,
+        message: 'receive timeout',
+      ),
+    );
+    await tester.tap(find.text('Install'));
+    await tester.pumpAndSettle();
+    await tester.tap(dialogInstall);
+    await tester.pumpAndSettle();
+
+    final installButton = tester.widget<AdaptiveButton>(
+      find.ancestor(
+        of: find.text('Install'),
+        matching: find.byType(AdaptiveButton),
+      ),
+    );
+    expect(installButton.onPressed, isNull);
+    expect(find.text('Check again'), findsOneWidget);
+
+    // Check again re-probes and re-enables Install once the outcome is known.
+    await tester.tap(find.text('Check again'));
+    await tester.pumpAndSettle();
+    final afterButton = tester.widget<AdaptiveButton>(
+      find.ancestor(
+        of: find.text('Install'),
+        matching: find.byType(AdaptiveButton),
+      ),
+    );
+    expect(afterButton.onPressed, isNotNull);
+    expect(controller.calls, hasLength(1));
   });
 }

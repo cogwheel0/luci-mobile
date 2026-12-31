@@ -101,8 +101,7 @@ class _AddonScreenState extends ConsumerState<AddonScreen> {
   /// says the add-on's package is missing, so the gated screen reached from
   /// the add-ons hub is not a dead end.
   Widget _gatedMessage(
-    BuildContext context,
-    WidgetRef ref, {
+    BuildContext context, {
     required FeatureAvailability gate,
     required AddonSpec spec,
     required String message,
@@ -110,6 +109,7 @@ class _AddonScreenState extends ConsumerState<AddonScreen> {
     VoidCallback? onAction,
   }) {
     final package = gate.requiredPackage;
+    final container = ProviderScope.containerOf(context, listen: false);
     final showInstall =
         !gate.available &&
         gate.reason == UnavailableReason.missingPackage &&
@@ -130,12 +130,12 @@ class _AddonScreenState extends ConsumerState<AddonScreen> {
             child: PackageInstallAction(
               package: package,
               onInstalled: () {
-                ref.invalidate(capabilitiesProvider);
-                ref.invalidate(addonProvider(spec));
+                container.invalidate(capabilitiesProvider);
+                container.invalidate(addonProvider(spec));
               },
               onCheckAgain: () {
-                ref.invalidate(capabilitiesProvider);
-                ref.invalidate(addonProvider(spec));
+                container.invalidate(capabilitiesProvider);
+                container.invalidate(addonProvider(spec));
               },
             ),
           ),
@@ -183,7 +183,6 @@ class _AddonScreenState extends ConsumerState<AddonScreen> {
           ),
           error: (error, _) => _gatedMessage(
             context,
-            ref,
             gate: gate,
             spec: spec,
             message: gate.explain(context) ?? apiErrorText(context, error),
@@ -194,7 +193,6 @@ class _AddonScreenState extends ConsumerState<AddonScreen> {
             if (sections.isEmpty) {
               return _gatedMessage(
                 context,
-                ref,
                 gate: gate,
                 spec: spec,
                 message: gate.explain(context) ?? l10n.addonNotConfigured,
