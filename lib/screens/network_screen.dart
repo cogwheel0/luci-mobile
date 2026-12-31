@@ -18,7 +18,6 @@ import 'package:luci_mobile/widgets/luci_feature_gate.dart';
 import 'package:luci_mobile/widgets/luci_hub_tile.dart';
 import 'package:luci_mobile/widgets/package_install_action.dart';
 import 'package:luci_mobile/widgets/platform_ui/platform_ui.dart';
-import 'package:luci_mobile/widgets/wireguard_widgets.dart';
 
 /// The configuration hub: interfaces, wireless, DHCP, firewall and routing.
 ///
@@ -163,7 +162,7 @@ class _NetworkScreenState extends ConsumerState<NetworkScreen> {
                       ref.invalidate(capabilitiesProvider);
                     },
                   ),
-                  onTap: () => pushWireGuardPage<void>(
+                  onTap: () => pushAdaptivePage<void>(
                     context,
                     (_) => const WireGuardScreen(),
                   ),

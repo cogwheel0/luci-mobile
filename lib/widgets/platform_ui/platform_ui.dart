@@ -19,6 +19,7 @@ export 'src/adaptive_search_bar.dart';
 export 'src/ios_text_magnifier.dart';
 export 'src/adaptive_layout.dart';
 export 'src/adaptive_mapped_scrollbar.dart';
+export 'src/adaptive_navigation.dart';
 export 'src/platform_ui_capabilities.dart';
 
 export 'package:cupertino_native_better/cupertino_native_better.dart'

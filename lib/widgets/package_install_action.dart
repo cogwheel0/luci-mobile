@@ -1,5 +1,5 @@
 import 'package:flutter/services.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:luci_mobile/design/luci_design_system.dart';
@@ -10,6 +10,7 @@ import 'package:luci_mobile/services/package_install_service.dart';
 import 'package:luci_mobile/state/feature_providers.dart';
 import 'package:luci_mobile/state/package_install_notifier.dart';
 import 'package:luci_mobile/widgets/platform_ui/platform_ui.dart';
+import 'package:luci_mobile/widgets/platform_ui/vocabulary.dart';
 
 /// The default hub tile trailing install button for a missing package.
 ///
@@ -524,34 +525,6 @@ class _TechnicalDetailsState extends State<_TechnicalDetails> {
             style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
           ),
       ],
-    );
-  }
-}
-
-/// Selectable text for copyable details: [SelectableText] on Android, [Text]
-/// inside a [SelectionArea] on iOS (a bare selectable field has no context
-/// menu there).
-class AdaptiveSelectableText extends StatelessWidget {
-  const AdaptiveSelectableText(
-    this.data, {
-    super.key,
-    this.style,
-    this.maxLines,
-    this.overflow,
-  });
-
-  final String data;
-  final TextStyle? style;
-  final int? maxLines;
-  final TextOverflow? overflow;
-
-  @override
-  Widget build(BuildContext context) {
-    if (!PlatformUiCapabilities.isIOS) {
-      return SelectableText(data, style: style, maxLines: maxLines);
-    }
-    return SelectionArea(
-      child: Text(data, style: style, maxLines: maxLines, overflow: overflow),
     );
   }
 }

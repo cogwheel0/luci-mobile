@@ -53,7 +53,7 @@ class _WireGuardTunnelScreenState extends ConsumerState<WireGuardTunnelScreen> {
         ? CupertinoColors.systemGroupedBackground.resolveFrom(context)
         : null;
 
-    return WireGuardPageScaffold(
+    return AdaptiveLuciScaffold(
       backgroundColor: grouped,
       appBar: LuciAppBar(
         title: widget.tunnelName,

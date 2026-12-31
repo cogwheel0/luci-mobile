@@ -54,7 +54,7 @@ class _WireGuardScreenState extends ConsumerState<WireGuardScreen> {
         ? CupertinoColors.systemGroupedBackground.resolveFrom(context)
         : null;
 
-    return WireGuardPageScaffold(
+    return AdaptiveLuciScaffold(
       backgroundColor: grouped,
       appBar: LuciAppBar(
         title: l10n.wireGuardVpn,
@@ -159,7 +159,7 @@ class _WireGuardScreenState extends ConsumerState<WireGuardScreen> {
   }
 
   void _open(WireGuardTunnel tunnel) {
-    pushWireGuardPage<void>(
+    pushAdaptivePage<void>(
       context,
       (_) => WireGuardTunnelScreen(tunnelName: tunnel.name),
     );
@@ -282,7 +282,7 @@ class _TunnelRow extends StatelessWidget {
           ? null
           : Padding(
               padding: const EdgeInsets.only(top: 4),
-              child: WireGuardSelectableText(
+              child: AdaptiveSelectableText(
                 l10n.publicKeyValue(tunnel.effectivePublicKey!),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
@@ -325,7 +325,7 @@ class _TunnelCard extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     return AdaptiveCard(
       margin: const EdgeInsets.symmetric(horizontal: LuciSpacing.md),
-      child: WireGuardPressable(
+      child: AdaptivePressable(
         borderRadius: LuciCardStyles.standardRadius,
         onTap: onTap,
         child: Padding(
@@ -364,7 +364,7 @@ class _TunnelCard extends StatelessWidget {
               ),
               if (tunnel.effectivePublicKey != null) ...[
                 const SizedBox(height: LuciSpacing.xs),
-                WireGuardSelectableText(
+                AdaptiveSelectableText(
                   l10n.publicKeyValue(tunnel.effectivePublicKey!),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
