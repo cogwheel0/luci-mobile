@@ -27,6 +27,38 @@ void main() {
       ).package,
       'rpcd-mod-iwinfo',
     );
+    // luci.wireguard absent (status 4 on 25.12 before the package is
+    // installed, 3 for a missing method) points at luci-proto-wireguard.
+    for (final status in [3, 4]) {
+      final info = describeApiError(
+        RpcException(
+          object: 'luci.wireguard',
+          method: 'getWgInstances',
+          status: status,
+        ),
+      );
+      expect(info.kind, ApiErrorKind.missingPackage, reason: '$status');
+      expect(info.package, 'luci-proto-wireguard', reason: '$status');
+      expect(info.call, 'luci.wireguard.getWgInstances');
+    }
+  });
+
+  test('only ubus 3/4 count as a missing module for WireGuard probing', () {
+    final unsupported = const RpcException(
+      object: 'luci.wireguard',
+      method: 'getWgInstances',
+      status: 8,
+    );
+    expect(unsupported.isMissingModule, isFalse);
+    expect(unsupported.isUnavailable, isTrue);
+
+    final textOnly = const RpcException(
+      object: 'luci.wireguard',
+      method: 'getWgInstances',
+      detail: 'Command failed: Not found',
+    );
+    expect(textOnly.isMissingModule, isFalse);
+    expect(textOnly.isUnavailable, isTrue);
   });
 
   test('a refusal is told apart from a module that is absent', () {

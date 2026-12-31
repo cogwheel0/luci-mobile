@@ -120,6 +120,7 @@ class _FailingRestartApiService extends MockApiService {
     required String command,
     List<String> params = const [],
     BuildContext? context,
+    Duration? receiveTimeout,
   }) async {
     final call = '$command ${params.join(' ')}';
     calls.add(call);

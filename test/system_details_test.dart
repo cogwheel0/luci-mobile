@@ -3,7 +3,6 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:luci_mobile/l10n/luci_localizations.dart';
 import 'package:luci_mobile/models/system_details.dart';
-import 'package:luci_mobile/services/api_service.dart';
 import 'package:luci_mobile/widgets/platform_ui/platform_ui.dart';
 import 'package:luci_mobile/widgets/system_details_sheet.dart';
 
@@ -41,49 +40,8 @@ void main() {
     });
   });
 
-  // #10: the peer's name, allowed IPs and traffic were dropped on parsing.
-  group('WireGuard peer', () {
-    test('name, allowed IPs and transfer are kept', () {
-      final peer = RealApiService.wireGuardPeer('key=', {
-        'name': ' laptop ',
-        'endpoint': '203.0.113.7:51820',
-        'allowed_ips': ['10.0.0.2/32', 'fd00::2/128'],
-        'latest_handshake': '1762850000',
-        'transfer_rx': 1048576,
-        'transfer_tx': '2048',
-      });
-      expect(peer['public_key'], 'key=');
-      expect(peer['name'], 'laptop');
-      expect(peer['allowed_ips'], ['10.0.0.2/32', 'fd00::2/128']);
-      expect(peer['last_handshake'], 1762850000);
-      expect(peer['transfer_rx'], 1048576);
-      expect(peer['transfer_tx'], 2048);
-    });
-
-    // One counter present must not make the other read as zero traffic.
-    test('a counter the router did not send stays absent', () {
-      final peer = RealApiService.wireGuardPeer('key=', {
-        'transfer_rx': 4096,
-        'transfer_tx': 'n/a',
-      });
-      expect(peer['transfer_rx'], 4096);
-      expect(peer.containsKey('transfer_tx'), isFalse);
-    });
-
-    // An older LuCI, or a peer with no description, sends less.
-    test('what the router leaves out is left out', () {
-      final peer = RealApiService.wireGuardPeer('key=', {
-        'name': '',
-        'allowed_ips': ['(none)'],
-      });
-      expect(peer.containsKey('name'), isFalse);
-      expect(peer['allowed_ips'], isEmpty);
-      expect(peer.containsKey('transfer_rx'), isFalse);
-      expect(peer['endpoint'], 'N/A');
-      expect(peer['last_handshake'], 0);
-    });
-  });
-
+  // The legacy WireGuard peer payload shape is covered with the parser in
+  // test/wireguard_config_test.dart (wireGuardPeersPayload).
   // The device card opens the sheet on a tap and on the long press #14
   // asked for; the sheet shows each field labelled, selectable for pasting.
   group('system details sheet', () {

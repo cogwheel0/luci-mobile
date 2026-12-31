@@ -8,12 +8,15 @@ import 'package:luci_mobile/screens/addons_screen.dart';
 import 'package:luci_mobile/screens/firewall_screen.dart';
 import 'package:luci_mobile/screens/interfaces_screen.dart';
 import 'package:luci_mobile/screens/wifi_scan_screen.dart';
+import 'package:luci_mobile/screens/wireguard_screen.dart';
 import 'package:luci_mobile/screens/wireless_screen.dart';
 import 'package:luci_mobile/state/app_state_provider.dart';
 import 'package:luci_mobile/state/feature_providers.dart';
+import 'package:luci_mobile/state/wireguard_ui.dart';
 import 'package:luci_mobile/widgets/luci_app_bar.dart';
 import 'package:luci_mobile/widgets/luci_feature_gate.dart';
 import 'package:luci_mobile/widgets/luci_hub_tile.dart';
+import 'package:luci_mobile/widgets/package_install_action.dart';
 import 'package:luci_mobile/widgets/platform_ui/platform_ui.dart';
 
 /// The configuration hub: interfaces, wireless, DHCP, firewall and routing.
@@ -84,6 +87,11 @@ class _NetworkScreenState extends ConsumerState<NetworkScreen> {
     final appState = ref.watch(appStateProvider);
     final l10n = context.l10n;
     final wireless = ref.watch(featureProvider(RouterFeature.wirelessScan));
+    final wireguard = ref.watch(wireGuardInspectProvider);
+    final wireguardCanInstall = gateHasInstallAction(
+      wireguard,
+      fallback: wireGuardRequiredPackage,
+    );
 
     final interfaces = _interfaceSummary(appState.dashboardData);
 
@@ -131,6 +139,32 @@ class _NetworkScreenState extends ConsumerState<NetworkScreen> {
                     MaterialPageRoute<void>(
                       builder: (_) => const FirewallScreen(),
                     ),
+                  ),
+                ),
+                LuciHubTile(
+                  icon: Icons.vpn_lock_outlined,
+                  title: l10n.wireGuardVpn,
+                  subtitle: wireguard.subtitle(
+                    context,
+                    l10n.wireGuardHubSubtitle,
+                  ),
+                  // A missing package stays tappable so the row opens the
+                  // gated screen with explanation, Install and Check again;
+                  // the tile keeps its Install action visible and enabled.
+                  // Non-installable gates stay disabled.
+                  enabled: wireguard.available || wireguardCanInstall,
+                  trailing: packageGateTrailing(
+                    gate: wireguard,
+                    package:
+                        wireguard.requiredPackage ?? wireGuardRequiredPackage,
+                    onInstalled: () {
+                      invalidateWireGuard(ref);
+                      ref.invalidate(capabilitiesProvider);
+                    },
+                  ),
+                  onTap: () => pushAdaptivePage<void>(
+                    context,
+                    (_) => const WireGuardScreen(),
                   ),
                 ),
                 LuciHubTile(

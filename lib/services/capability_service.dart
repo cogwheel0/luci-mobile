@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import 'package:luci_mobile/models/router_capabilities.dart';
+import 'package:luci_mobile/services/api_service.dart';
 import 'package:luci_mobile/services/interfaces/api_service_interface.dart';
 import 'package:luci_mobile/state/router_session.dart';
 import 'package:luci_mobile/utils/logger.dart';
@@ -8,10 +9,12 @@ import 'package:luci_mobile/utils/logger.dart';
 /// Reads what one router supports, so features can hide or explain themselves
 /// instead of failing at the point of use.
 ///
-/// The happy path is two RPCs: `uci.configs` for which packages are
-/// configured, and `session.list` for the whole ubus ACL at once. When a
-/// restricted login cannot read the session list, it falls back to a handful
-/// of `session.access` checks.
+/// The happy path is three RPCs: `uci.configs` for which packages are
+/// configured, `session.list` for the whole ubus ACL at once, and the
+/// `luci.wireguard.getWgInstances` module probe (its outcome is stored on
+/// [RouterCapabilities.wireguardModule] rather than failing the whole probe).
+/// When a restricted login cannot read the session list, it falls back to a
+/// handful of `session.access` checks.
 ///
 /// Every probe is best-effort. A failure yields [RouterCapabilities.probeFailed],
 /// which the UI must render as "couldn't check" — never as "not supported".
@@ -50,13 +53,31 @@ class CapabilityService {
 
   /// The objects and functions worth checking one at a time when the router
   /// will not hand over its whole ACL.
+  ///
+  /// `uci` includes the read/write functions WireGuard manage and other
+  /// write screens need (`get`, `changes`, `add`, `delete`) — without them a
+  /// restricted login that can in fact write would be read as denied.
+  /// `luci.wireguard.getWgInstances` is the module's read permission.
   static const Map<String, List<String>> _fallbackProbes = {
-    'uci': ['set', 'apply', 'confirm', 'rollback'],
+    'uci': [
+      'get',
+      'changes',
+      'set',
+      'add',
+      'delete',
+      'apply',
+      'confirm',
+      'rollback',
+    ],
     'system': ['reboot'],
     'iwinfo': ['assoclist', 'scan'],
     'luci-rpc': ['getHostHints'],
     'luci': ['getRealtimeStats'],
+    'luci.wireguard': ['getWgInstances'],
     'rc': ['init'],
+    // In-app package install runs through `file.exec`; without this probe a
+    // fallback-built ACL would read the absent `file` entry as a denial.
+    'file': ['exec'],
   };
 
   Future<RouterCapabilities> probe(
@@ -89,11 +110,14 @@ class CapabilityService {
           session.useHttps,
         ),
       ),
+      _probeWireGuardModule(session, context: context),
     ]);
 
     var configs = results[0] as List<String>?;
     final features = results[1] as Map<String, dynamic>?;
     var acl = results[2] as Map<String, Set<String>>?;
+    final wireguardModule =
+        results[3] as WireGuardModuleState? ?? WireGuardModuleState.probeFailed;
 
     // `uci.configs` is not granted to a stock LuCI session, so falling back to
     // reading each interesting config is the normal path, not the exception.
@@ -128,8 +152,74 @@ class CapabilityService {
       features: features ?? const <String, dynamic>{},
       ubusAcl: acl,
       unprobedFunctions: unprobed,
+      wireguardModule: wireguardModule,
       probedAt: _clock(),
     );
+  }
+
+  /// Probes `luci.wireguard.getWgInstances` to learn whether the WireGuard
+  /// LuCI module is installed and readable.
+  ///
+  /// The probe's own outcome — success (including `{}`), ubus 3/4 (object or
+  /// method not registered), ubus 6 (denied), or anything else — is folded
+  /// into a [WireGuardModuleState]; it never fails the overall capability
+  /// probe, because the rest of the router's features are still knowable.
+  Future<WireGuardModuleState> _probeWireGuardModule(
+    RouterSession session, {
+    BuildContext? context,
+  }) async {
+    try {
+      await _api.fetchWireGuardInstances(
+        ipAddress: session.ipAddress,
+        sysauth: session.sysauth,
+        useHttps: session.useHttps,
+        context: context,
+      );
+      return WireGuardModuleState.present;
+    } on RpcException catch (e, stack) {
+      if (e.isMissingModule) {
+        // Only ubus 3 (method not found) / 4 (object not found) means the
+        // module is not registered. Status 8 ("not supported") and text-only
+        // matches mean the router answered in some other way; that is a
+        // failed probe, not a missing package, so no install is offered.
+        return WireGuardModuleState.missing;
+      }
+      if (e.isAccessDenied) {
+        // LuCI's `/admin/ubus` proxy checks `ubus_access` before it looks
+        // the object up, so an ACL that does not grant
+        // `luci.wireguard.getWgInstances` yields Access denied even when
+        // `luci-proto-wireguard` is not installed. Probe the registered
+        // object list (no ACL grant needed) to tell the two apart.
+        final present = await _wireGuardObjectRegistered(session);
+        if (present == false) return WireGuardModuleState.missing;
+        // Null (list unavailable) or present: keep the denial.
+        return WireGuardModuleState.denied;
+      }
+      Logger.exception('Capability probe: luci.wireguard failed', e, stack);
+      return WireGuardModuleState.probeFailed;
+    } catch (e, stack) {
+      // A malformed success body (non-map, non-object interface, non-list
+      // peers) throws FormatException -> wrapped as RpcException by the
+      // API layer with no status, which falls here as probeFailed.
+      Logger.exception('Capability probe: luci.wireguard failed', e, stack);
+      return WireGuardModuleState.probeFailed;
+    }
+  }
+
+  /// Whether `luci.wireguard` is registered on the router. Null when the
+  /// object list could not be read (old proxy, transport failure).
+  Future<bool?> _wireGuardObjectRegistered(RouterSession session) async {
+    try {
+      final objects = await _api.ubusListObjects(
+        ipAddress: session.ipAddress,
+        sysauth: session.sysauth,
+        useHttps: session.useHttps,
+      );
+      return objects.contains('luci.wireguard');
+    } catch (e, stack) {
+      Logger.exception('Capability probe: ubus.list failed', e, stack);
+      return null;
+    }
   }
 
   /// Determines which configs exist by reading them one at a time.

@@ -7,6 +7,7 @@ import 'package:dio/dio.dart';
 import 'package:luci_mobile/services/interfaces/api_service_interface.dart';
 import 'package:luci_mobile/models/service_status.dart';
 import 'package:luci_mobile/models/station_info.dart';
+import 'package:luci_mobile/models/wireguard_config.dart';
 
 import '../utils/http_client_manager.dart';
 import '../utils/logger.dart';
@@ -48,6 +49,15 @@ class RpcException implements Exception {
       detail?.toLowerCase().contains('not found') == true ||
       detail?.toLowerCase().contains('not supported') == true;
 
+  /// True when the router explicitly has no such object/method:
+  /// exactly ubus 3 (method not found) or 4 (object not found).
+  ///
+  /// Used by the WireGuard capability probe to distinguish "module not
+  /// installed" (and offer an install) from status 8 / text-only failures,
+  /// which are `probeFailed` instead. Unlike [isUnavailable] this does not
+  /// consult status 8 or free text.
+  bool get isMissingModule => status == 3 || status == 4;
+
   /// The package that would provide this call, when it is one the app knows
   /// how to name. Null when the failure is not a missing module, or when
   /// the module has no obvious package.
@@ -56,6 +66,7 @@ class RpcException implements Exception {
     return switch (object) {
       'luci-rpc' => 'rpcd-mod-luci',
       'iwinfo' => 'rpcd-mod-iwinfo',
+      'luci.wireguard' => wireGuardLuCiPackage,
       _ => null,
     };
   }
@@ -882,6 +893,163 @@ class RealApiService implements IApiService {
   }
 
   @override
+  Future<Map<String, dynamic>> networkInterfaceDump({
+    required String ipAddress,
+    required String sysauth,
+    required bool useHttps,
+    BuildContext? context,
+  }) async {
+    final result = await callWithContext(
+      ipAddress,
+      sysauth,
+      useHttps,
+      object: 'network.interface',
+      method: 'dump',
+      params: const {},
+      context: context,
+    );
+    if (result is List && result.length > 1 && result[0] == 0) {
+      final data = result[1];
+      if (data is Map) return Map<String, dynamic>.from(data);
+    }
+    throw const RpcException(
+      object: 'network.interface',
+      method: 'dump',
+      detail: 'invalid response',
+    );
+  }
+
+  /// Lists the ubus objects registered on the router using the LuCI proxy's
+  /// JSON-RPC `list` method, which does not consult the session ACL (unlike
+  /// `call`, where the proxy checks access before validating the object).
+  ///
+  /// The result is the object-name map from ubus `list`. A LuCI proxy that
+  /// does not support `list` (older builds) fails with an RPC error; callers
+  /// treat that as "could not determine".
+  @override
+  Future<Set<String>> ubusListObjects({
+    required String ipAddress,
+    required String sysauth,
+    required bool useHttps,
+    BuildContext? context,
+  }) async {
+    final url = _buildUrl(ipAddress, useHttps, '/cgi-bin/luci/admin/ubus');
+    final client = _createHttpClient(useHttps, ipAddress, context: context);
+    final rpcPayload = {
+      'jsonrpc': '2.0',
+      'id': 1,
+      'method': 'list',
+      'params': <String>[],
+    };
+    try {
+      final response = await client.post(
+        url.toString(),
+        data: jsonEncode(rpcPayload),
+        options: Options(
+          headers: {'Content-Type': 'application/json'},
+          extra: {rpcCallExtra: 'ubus.list'},
+        ),
+      );
+      if (response.statusCode != 200) {
+        throw RpcException(
+          object: 'ubus',
+          method: 'list',
+          detail: 'HTTP ${response.statusCode}',
+        );
+      }
+      final decoded = response.data is String
+          ? jsonDecode(response.data as String)
+          : response.data;
+      if (decoded is! Map) {
+        throw const RpcException(
+          object: 'ubus',
+          method: 'list',
+          detail: 'invalid response',
+        );
+      }
+      if (decoded['error'] != null) {
+        final error = decoded['error'];
+        throw RpcException(
+          object: 'ubus',
+          method: 'list',
+          detail: error is Map ? error['message']?.toString() : '$error',
+        );
+      }
+      final result = decoded['result'];
+      // Object names can arrive in three shapes:
+      // - a map `{objpath: {...}}` (ucode LuCI with empty params, or raw /ubus),
+      // - a nested array `[[name, ...]]`,
+      // - a flat array `[name, ...]` (Lua-based LuCI, e.g. openwrt-19.07).
+      if (result is Map) {
+        return {for (final key in result.keys) key.toString()};
+      }
+      if (result is List &&
+          result.isNotEmpty &&
+          result.every((entry) => entry is String)) {
+        return {for (final name in result) name as String};
+      }
+      final names = result is List && result.isNotEmpty ? result[0] : null;
+      if (names is! List) {
+        throw const RpcException(
+          object: 'ubus',
+          method: 'list',
+          detail: 'invalid response',
+        );
+      }
+      return {for (final name in names) name.toString()};
+    } on DioException catch (e, stack) {
+      Logger.exception('ubus list failed', e, stack);
+      rethrow;
+    }
+  }
+
+  /// Typed live WireGuard state from `luci.wireguard.getWgInstances`.
+  ///
+  /// Unlike the legacy [fetchWireGuardPeers], this preserves failures: a
+  /// missing module (ubus 3/4), a denied account (6) or a transport error
+  /// escapes as a [RpcException] / [DioException] so capability detection and
+  /// the WireGuard screen can tell "not installed", "no permission" and
+  /// "couldn't check" apart. An empty `{}` is a successful answer meaning
+  /// "no active WireGuard interfaces", not missing state.
+  ///
+  /// Both response shapes are normalized (real ucode list-of-peers with
+  /// `latest_handshake`, and the older map-of-peers with `last_handshake`);
+  /// zero-peer interfaces are kept with their metadata.
+  @override
+  Future<Map<String, WireGuardLiveInstance>> fetchWireGuardInstances({
+    required String ipAddress,
+    required String sysauth,
+    required bool useHttps,
+    BuildContext? context,
+  }) async {
+    final result = await callWithContext(
+      ipAddress,
+      sysauth,
+      useHttps,
+      object: 'luci.wireguard',
+      method: 'getWgInstances',
+      params: {},
+      context: context,
+    );
+    if (result is List && result.length > 1 && result[0] == 0) {
+      try {
+        return parseWireGuardInstances(result[1]);
+      } on FormatException catch (e) {
+        throw RpcException(
+          object: 'luci.wireguard',
+          method: 'getWgInstances',
+          detail: e.message,
+        );
+      }
+    }
+    throw const RpcException(
+      object: 'luci.wireguard',
+      method: 'getWgInstances',
+      detail: 'invalid response',
+    );
+  }
+
+  @override
   Future<Map<String, dynamic>?> fetchWireGuardPeers({
     required String ipAddress,
     required String sysauth,
@@ -908,104 +1076,16 @@ class RealApiService implements IApiService {
     BuildContext? context,
   }) async {
     try {
-      // Use the correct luci.wireguard.getWgInstances method
-      final result = await callWithContext(
-        ipAddress,
-        sysauth,
-        useHttps,
-        object: 'luci.wireguard',
-        method: 'getWgInstances',
-        params: {},
+      final live = await fetchWireGuardInstances(
+        ipAddress: ipAddress,
+        sysauth: sysauth,
+        useHttps: useHttps,
         context: context,
       );
-
-      // Handle LuCI RPC format: [status, data]
-      if (result is List && result.length > 1 && result[0] == 0) {
-        final data = result[1] as Map<String, dynamic>?;
-        if (data != null) {
-          return _parseWireGuardFromInstances(data, interface);
-        }
-      }
-
-      return null;
+      return wireGuardPeersPayload(live, interface: interface);
     } catch (e, stack) {
       Logger.exception('Failed to fetch WireGuard peers', e, stack);
       return null;
-    }
-  }
-
-  /// One peer from `luci.wireguard getWgInstances`, as the Interfaces page
-  /// reads it.
-  ///
-  /// `name` is the peer section's `description` - the name LuCI shows -
-  /// and `allowed_ips`, `transfer_rx`/`transfer_tx` are what tell peers
-  /// apart and say whether one is in use (#10). Optional: an older LuCI
-  /// that omits them just shows less.
-  @visibleForTesting
-  static Map<String, dynamic> wireGuardPeer(
-    String publicKey,
-    Map<String, dynamic> raw,
-  ) {
-    int? count(Object? v) => v is num ? v.toInt() : int.tryParse('$v');
-    final name = raw['name']?.toString().trim();
-    final allowed = raw['allowed_ips'];
-    return {
-      'public_key': publicKey,
-      'endpoint': raw['endpoint'] ?? 'N/A',
-      'last_handshake': count(raw['latest_handshake']) ?? 0,
-      if (name != null && name.isNotEmpty) 'name': name,
-      'allowed_ips': <String>[
-        if (allowed is List)
-          for (final ip in allowed)
-            if ('$ip'.trim().isNotEmpty && '$ip'.trim() != '(none)')
-              '$ip'.trim(),
-      ],
-      'transfer_rx': ?count(raw['transfer_rx']),
-      'transfer_tx': ?count(raw['transfer_tx']),
-    };
-  }
-
-  Map<String, dynamic>? _parseWireGuardFromInstances(
-    Map<String, dynamic> data,
-    String targetInterface,
-  ) {
-    final wireguardData = <String, dynamic>{};
-
-    data.forEach((key, value) {
-      if (value is Map<String, dynamic>) {
-        // Look for peers in the interface data
-        final peers = <String, dynamic>{};
-
-        // The structure might have peers in different formats
-        if (value['peers'] is List) {
-          final peersList = value['peers'] as List;
-          for (final peer in peersList) {
-            if (peer is Map<String, dynamic>) {
-              final publicKey = peer['public_key'] as String?;
-              if (publicKey != null) {
-                peers[publicKey] = wireGuardPeer(publicKey, peer);
-              }
-            }
-          }
-        } else if (value['peers'] is Map<String, dynamic>) {
-          final peersMap = value['peers'] as Map<String, dynamic>;
-          peersMap.forEach((peerKey, peerData) {
-            if (peerData is Map<String, dynamic>) {
-              peers[peerKey] = wireGuardPeer(peerKey, peerData);
-            }
-          });
-        }
-
-        if (peers.isNotEmpty) {
-          wireguardData[key] = {'interface': key, 'peers': peers};
-        }
-      }
-    });
-
-    if (targetInterface.isEmpty) {
-      return wireguardData;
-    } else {
-      return wireguardData[targetInterface];
     }
   }
 
@@ -1068,6 +1148,7 @@ class RealApiService implements IApiService {
     required String command,
     List<String> params = const [],
     BuildContext? context,
+    Duration? receiveTimeout,
   }) async {
     final result = _requireRpcSuccess(
       await callWithContext(
@@ -1078,6 +1159,7 @@ class RealApiService implements IApiService {
         method: 'exec',
         params: {'command': command, 'params': params},
         context: context,
+        receiveTimeout: receiveTimeout,
       ),
       'file.exec',
     );

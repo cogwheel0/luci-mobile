@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:luci_mobile/models/service_status.dart';
 import 'package:luci_mobile/models/station_info.dart';
+import 'package:luci_mobile/models/wireguard_config.dart';
 
 /// API service interface for LuCI RPC communication.
 ///
@@ -40,11 +41,48 @@ abstract class IApiService {
     bool useHttps, {
     BuildContext? context,
   });
+
+  /// Legacy WireGuard peers payload (`interface -> {interface, peers}`),
+  /// built from [fetchWireGuardInstances]. Errors read as null.
   Future<Map<String, dynamic>?> fetchWireGuardPeers({
     required String ipAddress,
     required String sysauth,
     required bool useHttps,
     required String interface,
+    BuildContext? context,
+  });
+
+  /// Live WireGuard state from `luci.wireguard.getWgInstances`, keyed by
+  /// interface name.
+  ///
+  /// Errors are preserved (not swallowed): a missing `luci.wireguard` object
+  /// or method throws an [RpcException] whose `requiredPackage` is
+  /// `luci-proto-wireguard`, a denied account throws status 6, and transport
+  /// failures propagate. An empty map is a valid answer: no active interfaces.
+  Future<Map<String, WireGuardLiveInstance>> fetchWireGuardInstances({
+    required String ipAddress,
+    required String sysauth,
+    required bool useHttps,
+    BuildContext? context,
+  });
+
+  /// Raw `network.interface dump` payload (`{'interface': [...]}`), used to
+  /// read the administrative `up` state of network interfaces.
+  Future<Map<String, dynamic>> networkInterfaceDump({
+    required String ipAddress,
+    required String sysauth,
+    required bool useHttps,
+    BuildContext? context,
+  });
+
+  /// Lists the ubus objects registered on the router via the LuCI proxy's
+  /// JSON-RPC `list` method (which needs no ACL grant). Used to tell "the
+  /// object is not registered" (missing package) apart from "the session is
+  /// not allowed to call it" when a `call` is rejected with Access denied.
+  Future<Set<String>> ubusListObjects({
+    required String ipAddress,
+    required String sysauth,
+    required bool useHttps,
     BuildContext? context,
   });
   Future<Map<String, Set<String>>> fetchAssociatedStations();
@@ -90,6 +128,7 @@ abstract class IApiService {
     required String command,
     List<String> params = const [],
     BuildContext? context,
+    Duration? receiveTimeout,
   });
 
   /// Scans for nearby wireless networks using a given radio device (e.g., wlan0).

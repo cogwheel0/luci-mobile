@@ -211,6 +211,192 @@ void main() {
     });
   });
 
+  group('wireguard gating', () {
+    RouterCapabilities wg({
+      WireGuardModuleState module = WireGuardModuleState.present,
+      Map<String, Set<String>>? acl,
+      Map<String, dynamic>? features,
+    }) => _stock(
+      acl:
+          acl ??
+          const {
+            'luci.wireguard': {'getWgInstances'},
+            'uci': {
+              'get',
+              'set',
+              'add',
+              'delete',
+              'changes',
+              'apply',
+              'confirm',
+            },
+          },
+      features: features,
+    ).copyWith(wireguardModule: module);
+
+    test('present module + read ACL enables inspect', () {
+      final caps = wg();
+      expect(caps.of(RouterFeature.wireguardInspect).available, isTrue);
+      expect(caps.of(RouterFeature.wireguardInspect).verified, isTrue);
+    });
+
+    test('manage needs uci get/changes/apply/confirm + set/add/delete', () {
+      final readOnly = wg(
+        acl: const {
+          'luci.wireguard': {'getWgInstances'},
+          'uci': {'get', 'changes'},
+        },
+      );
+      expect(readOnly.of(RouterFeature.wireguardInspect).available, isTrue);
+      final manage = readOnly.of(RouterFeature.wireguardManage);
+      expect(manage.available, isFalse);
+      expect(manage.reason, UnavailableReason.noPermission);
+
+      // Staged writes without apply/confirm are not enough to manage.
+      final noApply = wg(
+        acl: const {
+          'luci.wireguard': {'getWgInstances'},
+          'uci': {'get', 'changes', 'set', 'add', 'delete'},
+        },
+      );
+      expect(noApply.of(RouterFeature.wireguardManage).available, isFalse);
+      expect(noApply.of(RouterFeature.wireguardInspect).available, isTrue);
+
+      expect(wg().of(RouterFeature.wireguardManage).available, isTrue);
+    });
+
+    test('missing module reports missingPackage luci-proto-wireguard', () {
+      final caps = wg(module: WireGuardModuleState.missing);
+      for (final f in [
+        RouterFeature.wireguardInspect,
+        RouterFeature.wireguardManage,
+      ]) {
+        final a = caps.of(f);
+        expect(a.available, isFalse, reason: f.name);
+        expect(a.reason, UnavailableReason.missingPackage, reason: f.name);
+        expect(a.requiredPackage, 'luci-proto-wireguard', reason: f.name);
+      }
+    });
+
+    test('denied module probe is noPermission, not missingPackage', () {
+      final caps = wg(module: WireGuardModuleState.denied);
+      expect(
+        caps.of(RouterFeature.wireguardInspect).reason,
+        UnavailableReason.noPermission,
+      );
+      expect(
+        caps.of(RouterFeature.wireguardManage).reason,
+        UnavailableReason.noPermission,
+      );
+    });
+
+    test('failed module probe is probeFailed, not missingPackage', () {
+      final caps = wg(module: WireGuardModuleState.probeFailed);
+      expect(
+        caps.of(RouterFeature.wireguardInspect).reason,
+        UnavailableReason.probeFailed,
+      );
+    });
+
+    test('unknown module state is notProbed', () {
+      final caps = _stock().copyWith(
+        wireguardModule: WireGuardModuleState.unknown,
+      );
+      expect(
+        caps.of(RouterFeature.wireguardInspect).reason,
+        UnavailableReason.notProbed,
+      );
+    });
+
+    test('present probe is trusted for inspect even with a partial ACL', () {
+      final caps = wg(
+        acl: const {
+          'uci': {'*'},
+        },
+      );
+      // The module probe succeeded with this session's credentials, so a
+      // partial fallback ACL map that lacks luci.wireguard must not deny
+      // inspection.
+      final inspect = caps.of(RouterFeature.wireguardInspect);
+      expect(inspect.available, isTrue);
+      expect(inspect.verified, isFalse);
+      expect(caps.of(RouterFeature.wireguardManage).available, isTrue);
+    });
+
+    test('manage needs the full uci staged write path', () {
+      const full = {
+        'get',
+        'changes',
+        'set',
+        'add',
+        'delete',
+        'apply',
+        'confirm',
+      };
+      for (final missing in [
+        'get',
+        'changes',
+        'set',
+        'add',
+        'delete',
+        'apply',
+        'confirm',
+      ]) {
+        final caps = wg(
+          acl: {
+            'uci': {...full}..remove(missing),
+          },
+        );
+        final manage = caps.of(RouterFeature.wireguardManage);
+        expect(manage.available, isFalse, reason: 'missing $missing');
+        expect(manage.reason, UnavailableReason.noPermission, reason: missing);
+        expect(
+          caps.of(RouterFeature.wireguardInspect).available,
+          isTrue,
+          reason: missing,
+        );
+      }
+      expect(wg().of(RouterFeature.wireguardManage).available, isTrue);
+    });
+
+    test('unknown ACL assumes permitted but unverified', () {
+      final caps = RouterCapabilities(
+        uciConfigs: const {'network'},
+        features: const {'firewall4': true, 'wifi': true},
+        wireguardModule: WireGuardModuleState.present,
+        probedAt: DateTime.utc(2026),
+      );
+      final inspect = caps.of(RouterFeature.wireguardInspect);
+      expect(inspect.available, isTrue);
+      expect(inspect.verified, isFalse);
+      expect(caps.of(RouterFeature.wireguardManage).available, isTrue);
+      expect(caps.of(RouterFeature.wireguardManage).verified, isFalse);
+    });
+
+    // The old gate keyed on `network` config + uci.set; network always exists,
+    // so it said nothing about WireGuard and hid read-only inspection.
+    test('a stock network config with a missing module is not available', () {
+      final caps = _stock(
+        configs: const {'dhcp', 'firewall', 'network', 'system', 'wireless'},
+      ); // wireguardModule defaults to unknown/not present
+      expect(caps.of(RouterFeature.wireguardInspect).available, isFalse);
+    });
+
+    test('rollback stays independent of wireguard manage', () {
+      final caps = wg(
+        acl: const {
+          'luci.wireguard': {'getWgInstances'},
+          'uci': {'get', 'set', 'add', 'delete', 'changes', 'apply', 'confirm'},
+        },
+      );
+      expect(caps.of(RouterFeature.wireguardManage).available, isTrue);
+      expect(
+        caps.of(RouterFeature.uciApplyRollback).reason,
+        UnavailableReason.noPermission,
+      );
+    });
+  });
+
   group('feature map', () {
     test('reads booleans and numeric truthiness, null when absent', () {
       final caps = _stock(

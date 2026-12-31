@@ -7,8 +7,51 @@ import 'package:luci_mobile/services/interfaces/api_service_interface.dart';
 import 'package:luci_mobile/config/app_config.dart';
 import 'package:luci_mobile/models/service_status.dart';
 import 'package:luci_mobile/models/station_info.dart';
+import 'package:luci_mobile/models/wireguard_config.dart';
+import 'package:luci_mobile/services/api_service.dart' show RpcException;
 
+/// Reviewer-mode scenarios for the parts a router can be in a different state
+/// from the stock demo router.
+enum MockScenario {
+  /// Everything installed and permitted.
+  normal,
+
+  /// `luci-proto-wireguard` is not installed: `luci.wireguard.getWgInstances`
+  /// answers ubus status 4 ("Not found") while the `network` config still has
+  /// `wg0` and its peers, exactly the state observed on OpenWrt 25.12 before
+  /// installing the package. Lets the missing-module gate and Install flow be
+  /// exercised without a router.
+  wireGuardModuleMissing,
+}
+
+/// Reviewer-mode mock backend.
+///
+/// [scenario] injects a router state that differs from the stock demo router
+/// (see [MockScenario]). Tests and reviewer builds can pass it directly;
+/// [MockScenario.normal] is the default. Every successful `file.exec` reply
+/// has the real rpcd shape `[0, {code, stdout, stderr}]`.
 class MockApiService implements IApiService {
+  MockApiService({this.scenario = MockScenario.normal});
+
+  final MockScenario scenario;
+
+  /// Packages "installed" through [systemExec] during this mock session.
+  /// Installing `luci-proto-wireguard` flips the missing-module scenario to
+  /// present, so the Install → refresh → available flow is demoable and
+  /// testable end to end.
+  final Set<String> _installedPackages = <String>{};
+
+  bool get _wireGuardModuleMissing =>
+      scenario == MockScenario.wireGuardModuleMissing &&
+      !_installedPackages.contains('luci-proto-wireguard');
+
+  /// Marks [packages] as installed, as a successful package-manager run
+  /// would. Exposed for tests that want to simulate an external install.
+  @visibleForTesting
+  void markPackagesInstalled(Iterable<String> packages) {
+    _installedPackages.addAll(packages);
+  }
+
   static final Random _random = Random();
   static int _baseUptime = 86400; // Base uptime of 1 day
   static int _baseRxBytes = 1234567890;
@@ -150,7 +193,7 @@ class MockApiService implements IApiService {
     if (list.first == 'periods') {
       return [
         0,
-        {'code': 0, 'stdout': '{ "periods": [ "2026-09-01" ] }'},
+        {'code': 0, 'stdout': '{ "periods": [ "2026-09-01" ] }', 'stderr': ''},
       ];
     }
     if (list.first != 'download') return null;
@@ -167,6 +210,7 @@ class MockApiService implements IApiService {
             '98221044,812004],'
             '["dc:a6:32:7f:0c:52","192.168.1.148",76,318442901,264118,'
             '44219883,318442]]}',
+        'stderr': '',
       },
     ];
   }
@@ -191,6 +235,10 @@ class MockApiService implements IApiService {
       // the overlay rather than straight off the fixture.
       final overlaid = await _uciGetFromOverlay(object, method, params);
       if (overlaid != null) return overlaid;
+
+      if (object == 'luci.wireguard' && _wireGuardModuleMissing) {
+        return [4, 'Command failed: Not found'];
+      }
 
       if (object == 'file' &&
           method == 'exec' &&
@@ -252,6 +300,10 @@ class MockApiService implements IApiService {
       // the overlay rather than straight off the fixture.
       final overlaid = await _uciGetFromOverlay(object, method, params);
       if (overlaid != null) return overlaid;
+
+      if (object == 'luci.wireguard' && _wireGuardModuleMissing) {
+        return [4, 'Command failed: Not found'];
+      }
 
       if (object == 'file' &&
           method == 'exec' &&
@@ -355,6 +407,98 @@ class MockApiService implements IApiService {
   }
 
   @override
+  Future<Map<String, dynamic>> networkInterfaceDump({
+    required String ipAddress,
+    required String sysauth,
+    required bool useHttps,
+    BuildContext? context,
+  }) async {
+    final result = await call(
+      ipAddress,
+      sysauth,
+      useHttps,
+      object: 'network.interface',
+      method: 'dump',
+      params: const {},
+    );
+    if (result is List && result.length > 1 && result[0] == 0) {
+      final data = result[1];
+      if (data is Map) return Map<String, dynamic>.from(data);
+    }
+    throw const RpcException(
+      object: 'network.interface',
+      method: 'dump',
+      detail: 'invalid response',
+    );
+  }
+
+  @override
+  Future<Set<String>> ubusListObjects({
+    required String ipAddress,
+    required String sysauth,
+    required bool useHttps,
+    BuildContext? context,
+  }) async {
+    await Future.delayed(const Duration(milliseconds: 50));
+    final objects = <String>{
+      'uci',
+      'system',
+      'iwinfo',
+      'luci-rpc',
+      'luci',
+      'rc',
+      'file',
+      'network.interface',
+    };
+    if (!_wireGuardModuleMissing) objects.add('luci.wireguard');
+    return objects;
+  }
+
+  @override
+  Future<Map<String, WireGuardLiveInstance>> fetchWireGuardInstances({
+    required String ipAddress,
+    required String sysauth,
+    required bool useHttps,
+    BuildContext? context,
+  }) async {
+    await Future.delayed(const Duration(milliseconds: 200));
+    if (_wireGuardModuleMissing) {
+      // Matches OpenWrt 25.12 without luci-proto-wireguard: the object is
+      // not registered at all.
+      throw const RpcException(
+        object: 'luci.wireguard',
+        method: 'getWgInstances',
+        status: 4,
+        detail: 'Command failed: Not found',
+      );
+    }
+    final result = await call(
+      ipAddress,
+      sysauth,
+      useHttps,
+      object: 'luci.wireguard',
+      method: 'getWgInstances',
+      params: const {},
+    );
+    if (result is List && result.length > 1 && result[0] == 0) {
+      try {
+        return parseWireGuardInstances(result[1]);
+      } on FormatException catch (e) {
+        throw RpcException(
+          object: 'luci.wireguard',
+          method: 'getWgInstances',
+          detail: e.message,
+        );
+      }
+    }
+    throw const RpcException(
+      object: 'luci.wireguard',
+      method: 'getWgInstances',
+      detail: 'invalid response',
+    );
+  }
+
+  @override
   Future<Map<String, dynamic>?> fetchWireGuardPeers({
     required String ipAddress,
     required String sysauth,
@@ -366,11 +510,12 @@ class MockApiService implements IApiService {
     await Future.delayed(const Duration(milliseconds: 300));
 
     try {
-      final jsonString = await rootBundle.loadString(
-        '${AppConfig.mockDataPath}wireguard_peers.json',
+      final instances = await fetchWireGuardInstances(
+        ipAddress: ipAddress,
+        sysauth: sysauth,
+        useHttps: useHttps,
       );
-      final jsonData = jsonDecode(jsonString);
-      return jsonData as Map<String, dynamic>;
+      return wireGuardPeersPayload(instances, interface: interface);
     } catch (e) {
       // Log error and return comprehensive default mock data
       debugPrint('MockApiService: Failed to load WireGuard peers data: $e');
@@ -378,28 +523,46 @@ class MockApiService implements IApiService {
         interface: {
           'interface': interface,
           'peers': {
-            'peer_public_key_1': {
-              'public_key': 'peer_public_key_1',
-              'endpoint': '192.168.1.100:51820',
-              'last_handshake':
-                  _getVariedTimestamp() - _random.nextInt(300) - 30,
-              'transfer_rx': _random.nextInt(1000000),
-              'transfer_tx': _random.nextInt(500000),
-              'persistent_keepalive': 25,
-            },
-            'peer_public_key_2': {
-              'public_key': 'peer_public_key_2',
-              'endpoint': '192.168.1.101:51820',
-              'last_handshake':
-                  _getVariedTimestamp() - _random.nextInt(600) - 60,
-              'transfer_rx': _random.nextInt(2000000),
-              'transfer_tx': _random.nextInt(1000000),
-              'persistent_keepalive': 0,
-            },
+            for (final peer in _defaultWireGuardPeers())
+              peer.publicKey: {
+                'public_key': peer.publicKey,
+                'name': ?peer.name,
+                'endpoint': peer.endpoint ?? 'N/A',
+                'last_handshake': peer.lastHandshake,
+                'allowed_ips': peer.allowedIps,
+                'transfer_rx': ?peer.transferRx,
+                'transfer_tx': ?peer.transferTx,
+                'persistent_keepalive': ?peer.persistentKeepalive,
+              },
           },
         },
       };
     }
+  }
+
+  List<WireGuardLivePeer> _defaultWireGuardPeers() {
+    final now = _getVariedTimestamp();
+    return [
+      WireGuardLivePeer(
+        publicKey: 'mock_peer_public_key_1',
+        name: 'Laptop',
+        endpoint: '192.168.1.150:51821',
+        allowedIps: const ['10.10.0.2/32'],
+        lastHandshake: now - _random.nextInt(300) - 30,
+        transferRx: _random.nextInt(1000000),
+        transferTx: _random.nextInt(500000),
+        persistentKeepalive: 25,
+      ),
+      WireGuardLivePeer(
+        publicKey: 'mock_peer_public_key_2',
+        name: 'Phone',
+        endpoint: '192.168.1.151:51822',
+        allowedIps: const ['10.10.0.3/32'],
+        lastHandshake: now - _random.nextInt(600) - 60,
+        transferRx: _random.nextInt(2000000),
+        transferTx: _random.nextInt(1000000),
+      ),
+    ];
   }
 
   // No HTTP client creation required for mock service when using Dio
@@ -425,6 +588,8 @@ class MockApiService implements IApiService {
             return 'uci_firewall.json';
           case 'system':
             return 'uci_system.json';
+          case 'network':
+            return 'uci_network.json';
           case 'sqm':
             return 'uci_sqm.json';
           case 'adblock':
@@ -787,32 +952,30 @@ class MockApiService implements IApiService {
         ];
 
       case 'luci.wireguard.getWgInstances':
-        // WireGuard instances data
+        // Fallback when wireguard_peers.json cannot be loaded: the same real
+        // ucode shape as the fixture (list of peers, `latest_handshake`).
         return [
           0,
           {
             'wg0': {
-              'interface': 'wg0',
-              'peers': {
-                'peer_public_key_1': {
-                  'public_key': 'peer_public_key_1',
-                  'endpoint': '192.168.1.100:51820',
-                  'last_handshake':
-                      _getVariedTimestamp() - _random.nextInt(300) - 30,
-                  'transfer_rx': _random.nextInt(1000000),
-                  'transfer_tx': _random.nextInt(500000),
-                  'persistent_keepalive': 25,
-                },
-                'peer_public_key_2': {
-                  'public_key': 'peer_public_key_2',
-                  'endpoint': '192.168.1.101:51820',
-                  'last_handshake':
-                      _getVariedTimestamp() - _random.nextInt(600) - 60,
-                  'transfer_rx': _random.nextInt(2000000),
-                  'transfer_tx': _random.nextInt(1000000),
-                  'persistent_keepalive': 0,
-                },
-              },
+              'name': 'wg0',
+              'public_key': 'mock_server_public_key',
+              'listen_port': '51820',
+              'fwmark': 'off',
+              'peers': [
+                for (final peer in _defaultWireGuardPeers())
+                  {
+                    'name': peer.name,
+                    'public_key': peer.publicKey,
+                    'endpoint': peer.endpoint,
+                    'allowed_ips': peer.allowedIps,
+                    'latest_handshake': peer.lastHandshake,
+                    'transfer_rx': peer.transferRx,
+                    'transfer_tx': peer.transferTx,
+                    'persistent_keepalive':
+                        peer.persistentKeepalive?.toString() ?? 'off',
+                  },
+              ],
             },
           },
         ];
@@ -1135,10 +1298,40 @@ class MockApiService implements IApiService {
     required String command,
     List<String> params = const [],
     BuildContext? context,
+    Duration? receiveTimeout,
   }) async {
     await Future.delayed(const Duration(milliseconds: 500));
-    // Return success response for mock system exec operation
-    return [0, 'success'];
+    // Package-manager calls through `file.exec`: record the installed
+    // package so a following capability probe sees the module as present.
+    // Both the direct manager subcommands (`add`/`install`) and the ACL
+    // helper (`package-manager-call install <pkg>`) are recognized.
+    if (params.length > 1 &&
+        (params.first == 'add' || params.first == 'install')) {
+      _installedPackages.add(params[1]);
+    }
+    final isUpdate = params.isNotEmpty && params.first == 'update';
+    // Realistic rpcd `file.exec` reply: ubus status 0, data is a map with the
+    // command's exit code and captured streams. `package-manager-call`
+    // returns its own JSON in stdout.
+    if (command.contains('package-manager-call')) {
+      final pkg = params.length > 1 ? params.last : '';
+      return [
+        0,
+        {
+          'code': 0,
+          'stdout': jsonEncode({
+            'code': 0,
+            'pkmcmd': isUpdate ? 'update' : 'install $pkg',
+            'stdout': '',
+          }),
+          'stderr': '',
+        },
+      ];
+    }
+    return [
+      0,
+      {'code': 0, 'stdout': '', 'stderr': ''},
+    ];
   }
 
   @override
@@ -1507,17 +1700,20 @@ class MockApiService implements IApiService {
     BuildContext? context,
   }) async {
     await Future.delayed(const Duration(milliseconds: 150));
-    // Reviewer mode stands in for a full-access (root) login.
-    return const {
-      'uci': {'*'},
-      'iwinfo': {'*'},
-      'luci-rpc': {'*'},
-      'luci': {'*'},
-      'system': {'*'},
-      'file': {'*'},
-      'rc': {'*'},
-      'network.interface': {'*'},
-      'session': {'*'},
+    // Reviewer mode stands in for a full-access (root) login. In the
+    // missing-module scenario `luci.wireguard` is absent, matching a router
+    // without luci-proto-wireguard.
+    return {
+      'uci': const {'*'},
+      'iwinfo': const {'*'},
+      'luci-rpc': const {'*'},
+      'luci': const {'*'},
+      if (!_wireGuardModuleMissing) 'luci.wireguard': const {'*'},
+      'system': const {'*'},
+      'file': const {'*'},
+      'rc': const {'*'},
+      'network.interface': const {'*'},
+      'session': const {'*'},
     };
   }
 
@@ -1705,6 +1901,7 @@ class MockApiService implements IApiService {
     BuildContext? context,
   }) async {
     await Future.delayed(const Duration(milliseconds: 100));
+    if (object == 'luci.wireguard' && _wireGuardModuleMissing) return false;
     return true;
   }
 }

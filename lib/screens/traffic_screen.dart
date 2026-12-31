@@ -11,6 +11,7 @@ import 'package:luci_mobile/state/feature_providers.dart';
 import 'package:luci_mobile/widgets/luci_app_bar.dart';
 import 'package:luci_mobile/widgets/luci_feature_gate.dart';
 import 'package:luci_mobile/widgets/luci_loading_states.dart';
+import 'package:luci_mobile/widgets/package_install_action.dart';
 import 'package:luci_mobile/widgets/platform_ui/platform_ui.dart';
 import 'package:luci_mobile/utils/format_bytes.dart';
 
@@ -47,6 +48,63 @@ class TrafficScreen extends ConsumerStatefulWidget {
 class _TrafficScreenState extends ConsumerState<TrafficScreen> {
   String? _period;
 
+  /// A message state that carries the inline Install action when the gate
+  /// says nlbwmon is missing, so the gated screen reached from the add-ons
+  /// hub is not a dead end.
+  Widget _gatedMessage(
+    BuildContext context, {
+    required FeatureAvailability gate,
+    required String message,
+    String? action,
+    VoidCallback? onAction,
+  }) {
+    final package = gate.requiredPackage;
+    final container = ProviderScope.containerOf(context, listen: false);
+    final showInstall =
+        !gate.available &&
+        gate.reason == UnavailableReason.missingPackage &&
+        package != null &&
+        package.isNotEmpty;
+    return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.all(LuciSpacing.xl),
+      children: [
+        Text(
+          message,
+          textAlign: TextAlign.center,
+          style: LuciTextStyles.cardSubtitle(context),
+        ),
+        if (showInstall) ...[
+          const SizedBox(height: LuciSpacing.md),
+          Center(
+            child: PackageInstallAction(
+              package: package,
+              onInstalled: () {
+                container.invalidate(capabilitiesProvider);
+                container.invalidate(trafficPeriodsProvider);
+              },
+              onCheckAgain: () {
+                container.invalidate(capabilitiesProvider);
+                container.invalidate(trafficPeriodsProvider);
+              },
+            ),
+          ),
+        ],
+        if (action != null && onAction != null) ...[
+          const SizedBox(height: LuciSpacing.md),
+          Center(
+            child: AdaptiveButton(
+              onPressed: onAction,
+              label: action,
+              style: AdaptiveButtonStyle.plain,
+              minSize: const Size(48, 48),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
@@ -75,14 +133,18 @@ class _TrafficScreenState extends ConsumerState<TrafficScreen> {
             padding: EdgeInsets.all(LuciSpacing.md),
             child: LuciCardSkeleton(contentLines: 5),
           ),
-          error: (error, _) => LuciMessageState(
+          error: (error, _) => _gatedMessage(
+            context,
+            gate: gate,
             message: gate.explain(context) ?? apiErrorText(context, error),
             action: l10n.retry,
             onAction: () => ref.invalidate(trafficPeriodsProvider),
           ),
           data: (list) {
             if (list.isEmpty) {
-              return LuciMessageState(
+              return _gatedMessage(
+                context,
+                gate: gate,
                 message: gate.explain(context) ?? l10n.trafficNoPeriods,
               );
             }

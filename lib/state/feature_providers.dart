@@ -71,7 +71,9 @@ class CapabilityNotifier extends AsyncNotifier<RouterCapabilities> {
   /// Re-reads capabilities — for a pull-to-refresh, or after the user has
   /// installed the package a gated feature asked for.
   Future<void> refresh() async {
-    state = const AsyncValue<RouterCapabilities>.loading();
+    // `invalidateSelf` keeps the previous snapshot as the loading value, so
+    // feature gates stay on their last known verdict (not `notProbed`) while
+    // the re-probe runs.
     ref.invalidateSelf();
     await future;
   }
@@ -87,14 +89,22 @@ final featureProvider = Provider.family<FeatureAvailability, RouterFeature>((
   ref,
   feature,
 ) {
-  return ref
-      .watch(capabilitiesProvider)
-      .when(
-        data: (capabilities) => capabilities.of(feature),
-        loading: () =>
-            const FeatureAvailability.unavailable(UnavailableReason.notProbed),
-        error: (_, _) => const FeatureAvailability.unavailable(
-          UnavailableReason.probeFailed,
-        ),
-      );
+  final capabilities = ref.watch(capabilitiesProvider);
+  // Keep the previous verdict while a same-session refresh is in flight: a
+  // gate that was `missingPackage` must not briefly become `notProbed`
+  // (which would remove its Install action and lose the install outcome)
+  // while the post-install capability refresh runs. `isRefreshing` is true
+  // for `invalidateSelf` rebuilds and false for a session-switch reload, so
+  // a router switch falls through to `notProbed` instead of showing the
+  // previous router's verdict.
+  if (capabilities.isRefreshing && capabilities.hasValue) {
+    return capabilities.requireValue.of(feature);
+  }
+  return capabilities.when(
+    data: (value) => value.of(feature),
+    loading: () =>
+        const FeatureAvailability.unavailable(UnavailableReason.notProbed),
+    error: (_, _) =>
+        const FeatureAvailability.unavailable(UnavailableReason.probeFailed),
+  );
 });

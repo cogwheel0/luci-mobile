@@ -3145,6 +3145,7 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    if (_isDisposed) return;
     _isDisposed = true;
     // Invalidate every token-checked continuation (dashboard fetch,
     // throughput polls, login flows) that may still be in flight.
