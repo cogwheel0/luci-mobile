@@ -365,6 +365,26 @@ void main() {
       },
     );
 
+    test('flat name list (Lua-based LuCI) is accepted', () async {
+      final (host, _) = await _serve(['uci', 'luci.wireguard', 'system']);
+      final objects = await RealApiService().ubusListObjects(
+        ipAddress: host,
+        sysauth: 'token',
+        useHttps: false,
+      );
+      expect(objects, {'uci', 'luci.wireguard', 'system'});
+    });
+
+    test('flat name list without luci.wireguard lacks the name', () async {
+      final (host, _) = await _serve(['uci', 'system']);
+      final objects = await RealApiService().ubusListObjects(
+        ipAddress: host,
+        sysauth: 'token',
+        useHttps: false,
+      );
+      expect(objects.contains('luci.wireguard'), isFalse);
+    });
+
     test('nested reply without luci.wireguard lacks the name', () async {
       final (host, _) = await _serve([
         ['uci', 'system'],

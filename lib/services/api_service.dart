@@ -976,11 +976,17 @@ class RealApiService implements IApiService {
         );
       }
       final result = decoded['result'];
-      // With empty params LuCI returns the object names as a nested array:
-      // `result: [[name, name, ...]]`. (A map is accepted too because older
-      // LuCI / the raw `/ubus` endpoint returns an object-name map.)
+      // Object names can arrive in three shapes:
+      // - a map `{objpath: {...}}` (ucode LuCI with empty params, or raw /ubus),
+      // - a nested array `[[name, ...]]`,
+      // - a flat array `[name, ...]` (Lua-based LuCI, e.g. openwrt-19.07).
       if (result is Map) {
         return {for (final key in result.keys) key.toString()};
+      }
+      if (result is List &&
+          result.isNotEmpty &&
+          result.every((entry) => entry is String)) {
+        return {for (final name in result) name as String};
       }
       final names = result is List && result.isNotEmpty ? result[0] : null;
       if (names is! List) {
