@@ -81,7 +81,7 @@ class _FakeApi extends MockApiService {
     liveCalls++;
     if (liveGate != null) await liveGate!.future;
     if (liveError != null) throw liveError!;
-    return RealApiService.parseWireGuardInstances(
+    return parseWireGuardInstances(
       live ??
           {
             'wg0': {

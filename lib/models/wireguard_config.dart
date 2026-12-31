@@ -141,6 +141,26 @@ class WireGuardTunnel {
 
   int get peerCount => peers.length;
 
+  /// Whether the kernel reports this interface as up. With live data, the
+  /// kernel reporting the interface means it is up.
+  bool get isUp => live != null;
+
+  /// Whether [isUp] is known. False when the live read failed and the tunnel
+  /// is not confirmed by the kernel, so the UI says "Unavailable" rather than
+  /// claiming the tunnel is down. A successful live read that omitted the
+  /// interface means it is down.
+  bool get statusKnown => live != null || !liveUnavailable;
+
+  /// Displayed firewall mark: with live data present, its value (including
+  /// null for an explicit `off`) wins; only fall back to UCI when there is no
+  /// live instance.
+  String? get displayedFwmark => live != null ? live!.fwmark : fwmark;
+
+  /// Peers enabled and connected right now; 0 when live status is unknown.
+  int connectedPeerCountAt(int nowSeconds) => statusKnown
+      ? peers.where((p) => !p.disabled && p.isConnectedAt(nowSeconds)).length
+      : 0;
+
   WireGuardTunnel copyWith({
     String? name,
     String? section,
@@ -294,6 +314,13 @@ class WireGuardPeerStatus {
   int? get transferRx => live?.transferRx;
   int? get transferTx => live?.transferTx;
 
+  /// When the last handshake happened, or null if never / no live data.
+  DateTime? get lastHandshakeTime {
+    final h = lastHandshake;
+    if (h == null || h <= 0) return null;
+    return DateTime.fromMillisecondsSinceEpoch(h * 1000);
+  }
+
   /// Keepalive to show: the live value when reported (including an explicit
   /// `0` for `off`), else the configured one.
   int? get effectivePersistentKeepalive {
@@ -439,22 +466,13 @@ class WireGuardConfig {
   /// - Peer sections have `.type == 'wireguard_<ifaceSection>'` — the literal
   ///   section name, not a fixed type. Peers whose interface section does not
   ///   exist are ignored rather than invented as tunnels.
+  /// - Peer sections with no usable `public_key` cannot match a live peer
+  ///   and are dropped silently.
   /// - UCI list options may arrive as a list or a space-separated string;
   ///   `uciList` handles both.
-  /// [parseWithDiagnostics] discards peer sections with no usable
-  /// `public_key` and reports them. [parse] drops them silently; callers
-  /// that want the count use [parseWithDiagnostics].
-  static WireGuardConfig parse(Map<String, dynamic> values) =>
-      parseWithDiagnostics(values).config;
-
-  /// Parses [values] like [parse], also returning the peer section names
-  /// skipped for having an empty/missing `public_key`.
-  static ({WireGuardConfig config, List<String> skippedPeers})
-  parseWithDiagnostics(Map<String, dynamic> values) {
-    final tunnels = <WireGuardTunnel>[];
-    final skippedPeers = <String>[];
-    // Interface section name -> tunnel being built.
-    final bySection = <String, _TunnelBuilder>{};
+  static WireGuardConfig parse(Map<String, dynamic> values) {
+    final tunnels = <String, WireGuardTunnel>{};
+    final peersByTunnel = <String, List<WireGuardPeerStatus>>{};
 
     for (final entry in values.entries) {
       final raw = entry.value;
@@ -464,9 +482,8 @@ class WireGuardConfig {
       if (section['proto']?.toString().trim().toLowerCase() != 'wireguard') {
         continue;
       }
-      final name = uciText(section['.name']) ?? entry.key;
-      final builder = _TunnelBuilder(
-        name: name,
+      tunnels[entry.key] = WireGuardTunnel(
+        name: uciText(section['.name']) ?? entry.key,
         section: entry.key,
         device: uciText(section['device']) ?? uciText(section['ifname']),
         description: uciText(section['description']),
@@ -475,19 +492,16 @@ class WireGuardConfig {
         listenPort: _intOrNull(section['listen_port']),
         addresses: uciList(section['addresses']),
         mtu: _intOrNull(section['mtu']),
-        fwmark: _normalizeFwmark(uciText(section['fwmark'])),
+        fwmark: normalizeWireGuardFwmark(section['fwmark']),
         nohostroute: uciBool(section['nohostroute']),
         tunlink: uciText(section['tunlink']),
         ip6prefix: uciList(section['ip6prefix']),
         disabled: uciBool(section['disabled']),
       );
-      bySection[entry.key] = builder;
-      tunnels.add(builder.tunnel);
+      peersByTunnel[entry.key] = <WireGuardPeerStatus>[];
     }
 
-    if (bySection.isEmpty) {
-      return (config: const WireGuardConfig(), skippedPeers: skippedPeers);
-    }
+    if (tunnels.isEmpty) return const WireGuardConfig();
 
     for (final entry in values.entries) {
       final raw = entry.value;
@@ -496,16 +510,11 @@ class WireGuardConfig {
       final type = section['.type']?.toString();
       if (type == null || !type.startsWith('wireguard_')) continue;
       final ifaceSection = type.substring('wireguard_'.length);
-      final builder = bySection[ifaceSection];
-      if (builder == null) continue;
+      final peers = peersByTunnel[ifaceSection];
+      if (peers == null) continue;
 
       final publicKey = uciText(section['public_key']);
-      if (publicKey == null || publicKey.isEmpty) {
-        // Malformed peer section: an empty/absent `public_key` cannot match
-        // a live peer. Skipped and reported via the diagnostics result.
-        skippedPeers.add(entry.key);
-        continue;
-      }
+      if (publicKey == null || publicKey.isEmpty) continue;
 
       final keepaliveRaw = section['persistent_keepalive'];
       final keepaliveText = uciText(keepaliveRaw)?.toLowerCase();
@@ -513,7 +522,7 @@ class WireGuardConfig {
           ? null
           : int.tryParse(keepaliveText);
 
-      builder.peers.add(
+      peers.add(
         WireGuardPeerStatus(
           publicKey: publicKey,
           section: entry.key,
@@ -531,13 +540,13 @@ class WireGuardConfig {
       );
     }
 
-    return (
-      config: WireGuardConfig(
-        tunnels: List.unmodifiable([
-          for (final b in bySection.values) b.tunnel,
-        ]),
-      ),
-      skippedPeers: List.unmodifiable(skippedPeers),
+    return WireGuardConfig(
+      tunnels: List.unmodifiable([
+        for (final entry in tunnels.entries)
+          entry.value.copyWith(
+            peers: List.unmodifiable(peersByTunnel[entry.key]!),
+          ),
+      ]),
     );
   }
 
@@ -655,59 +664,6 @@ class WireGuardConfig {
   }
 }
 
-class _TunnelBuilder {
-  _TunnelBuilder({
-    required this.name,
-    required this.section,
-    required this.device,
-    required this.description,
-    required this.publicKey,
-    required this.privateKey,
-    required this.listenPort,
-    required this.addresses,
-    required this.mtu,
-    required this.fwmark,
-    required this.nohostroute,
-    required this.tunlink,
-    required this.ip6prefix,
-    required this.disabled,
-  });
-
-  final String name;
-  final String section;
-  final String? device;
-  final String? description;
-  final String? publicKey;
-  final String? privateKey;
-  final int? listenPort;
-  final List<String> addresses;
-  final int? mtu;
-  final String? fwmark;
-  final bool nohostroute;
-  final String? tunlink;
-  final List<String> ip6prefix;
-  final bool disabled;
-  final List<WireGuardPeerStatus> peers = [];
-
-  WireGuardTunnel get tunnel => WireGuardTunnel(
-    name: name,
-    section: section,
-    device: device,
-    description: description,
-    publicKey: publicKey,
-    privateKey: privateKey,
-    listenPort: listenPort,
-    addresses: addresses,
-    mtu: mtu,
-    fwmark: fwmark,
-    nohostroute: nohostroute,
-    tunlink: tunlink,
-    ip6prefix: ip6prefix,
-    disabled: disabled,
-    peers: List.unmodifiable(peers),
-  );
-}
-
 int? _intOrNull(dynamic value) {
   if (value == null) return null;
   if (value is int) return value;
@@ -718,15 +674,157 @@ int? _intOrNull(dynamic value) {
   return int.tryParse(text.trim());
 }
 
-/// Normalizes UCI `fwmark`: `off`, `(none)` and empty mean unset.
-String? _normalizeFwmark(String? value) {
-  final trimmed = _nonEmpty(value);
-  if (trimmed == null) return null;
-  final lower = trimmed.toLowerCase();
+/// Normalizes a UCI or live `fwmark` value: `off`, `(none)`, `""` and
+/// `0`/`0x0` mean "unset" (null). Returns the trimmed original otherwise.
+String? normalizeWireGuardFwmark(Object? value) {
+  final text = _nonEmpty(value?.toString());
+  if (text == null) return null;
+  final lower = text.toLowerCase();
   if (lower == 'off' || lower == '(none)' || lower == '0' || lower == '0x0') {
     return null;
   }
-  return trimmed;
+  return text;
+}
+
+/// Normalizes an `allowed_ips` value: accepts a list of CIDRs or a single
+/// scalar string (possibly space-separated, as UCI stores list options).
+List<String> normalizeWireGuardAllowedIps(Object? allowed) {
+  final out = <String>[];
+  final tokens = switch (allowed) {
+    List() => [
+      for (final item in allowed)
+        if (item != null) item.toString(),
+    ],
+    String() => allowed.split(RegExp(r'\s+')),
+    _ => const <String>[],
+  };
+  for (final token in tokens) {
+    for (final part in token.trim().split(RegExp(r'\s+'))) {
+      final s = part.trim();
+      if (s.isEmpty || s == '(none)' || s == 'N/A') continue;
+      out.add(s);
+    }
+  }
+  return out;
+}
+
+/// Parses live `luci.wireguard.getWgInstances` data into the typed live
+/// instance first, throwing [FormatException] on a malformed shape (non-map
+/// root, non-object interface, bad `peers` type, non-object peer entry).
+///
+/// Accepts both response shapes: real LuCI (ucode) with `peers` as a **list**
+/// of maps carrying `public_key` and `latest_handshake`, and the older
+/// map-of-public-key -> peer shape with `last_handshake`. Peer keys fall back
+/// to the map key, zero-peer interfaces keep their metadata, and `(none)` /
+/// empty entries are dropped from `allowed_ips` and `endpoint`.
+Map<String, WireGuardLiveInstance> parseWireGuardInstances(dynamic data) {
+  if (data is! Map) {
+    throw const FormatException('getWgInstances: expected an object');
+  }
+  final out = <String, WireGuardLiveInstance>{};
+
+  for (final entry in data.entries) {
+    final name = entry.key.toString();
+    final raw = entry.value;
+    if (raw is! Map) {
+      throw FormatException(
+        'getWgInstances: interface "$name" is not an object',
+      );
+    }
+    final map = Map<String, dynamic>.from(raw);
+    final rawPeers = map['peers'];
+    final peers = <String, WireGuardLivePeer>{};
+    if (rawPeers is List) {
+      for (final peer in rawPeers) {
+        if (peer is! Map) {
+          throw const FormatException('getWgInstances: peer is not an object');
+        }
+        final peerMap = Map<String, dynamic>.from(peer);
+        final key = _nonEmptyString(peerMap['public_key']);
+        // Malformed peer entry: skip it rather than failing the instance.
+        if (key == null || peers.containsKey(key)) continue;
+        peers[key] = _parseLivePeer(key, peerMap);
+      }
+    } else if (rawPeers is Map) {
+      for (final peerEntry in rawPeers.entries) {
+        final peer = peerEntry.value;
+        if (peer is! Map) {
+          throw const FormatException(
+            'getWgInstances: legacy peer entry is not an object',
+          );
+        }
+        final peerMap = Map<String, dynamic>.from(peer);
+        final key =
+            _nonEmptyString(peerMap['public_key']) ??
+            _nonEmptyString(peerEntry.key.toString());
+        if (key == null || peers.containsKey(key)) continue;
+        peers[key] = _parseLivePeer(key, peerMap);
+      }
+    } else if (rawPeers != null) {
+      throw const FormatException(
+        'getWgInstances: peers is not a list or object',
+      );
+    }
+
+    final instanceName =
+        _nonEmptyString(map['interface']) ??
+        _nonEmptyString(map['name']) ??
+        name;
+    out[instanceName] = WireGuardLiveInstance(
+      name: instanceName,
+      publicKey: _nonEmptyString(map['public_key']),
+      listenPort: _parseInt(map['listen_port']),
+      fwmark: normalizeWireGuardFwmark(map['fwmark']),
+      peers: List.unmodifiable(peers.values),
+    );
+  }
+  return out;
+}
+
+WireGuardLivePeer _parseLivePeer(String publicKey, Map<String, dynamic> raw) {
+  final endpoint = _nonEmptyString(raw['endpoint']);
+  return WireGuardLivePeer(
+    publicKey: publicKey,
+    name: _nonEmptyString(raw['name']),
+    endpoint: endpoint == null || endpoint == '(none)' || endpoint == 'N/A'
+        ? null
+        : endpoint,
+    allowedIps: List.unmodifiable(
+      normalizeWireGuardAllowedIps(raw['allowed_ips']),
+    ),
+    lastHandshake:
+        _parseInt(raw['latest_handshake']) ??
+        _parseInt(raw['last_handshake']) ??
+        0,
+    transferRx: _parseInt(raw['transfer_rx']),
+    transferTx: _parseInt(raw['transfer_tx']),
+    persistentKeepalive: _parseKeepalive(raw['persistent_keepalive']),
+  );
+}
+
+String? _nonEmptyString(Object? value) {
+  if (value == null) return null;
+  final text = value.toString().trim();
+  return text.isEmpty ? null : text;
+}
+
+int? _parseInt(Object? value) {
+  if (value == null) return null;
+  if (value is int) return value;
+  if (value is num) return value.toInt();
+  return int.tryParse(value.toString().trim());
+}
+
+/// Parses a live `persistent_keepalive`: `off` (and `0`) normalize to `0`
+/// so an explicit off is distinguishable from a missing/unparseable value
+/// (null), which falls back to the configured keepalive.
+int? _parseKeepalive(Object? value) {
+  if (value == null) return null;
+  if (value is num) return value.toInt();
+  final text = value.toString().trim().toLowerCase();
+  if (text.isEmpty) return null;
+  if (text == 'off') return 0;
+  return int.tryParse(text);
 }
 
 String? _nonEmpty(String? value) {
@@ -752,3 +850,39 @@ String _redactKey(String? key) {
 /// Base64 WireGuard key.
 bool looksLikeWireGuardKey(String key) =>
     RegExp(r'^[A-Za-z0-9+/]{43}=$').hasMatch(key);
+
+/// The legacy, Interfaces/dashboard-shaped payload built from live instances:
+/// `interface -> {interface, peers: {public_key -> {...}}}`.
+///
+/// Unlike [parseWireGuardInstances] this keeps the old behaviour of omitting
+/// an interface with no live peers, because the Interfaces page renders peer
+/// groups only when there are peers to show.
+Map<String, dynamic>? wireGuardPeersPayload(
+  Map<String, WireGuardLiveInstance> instances, {
+  required String interface,
+}) {
+  final wireguardData = <String, dynamic>{};
+  for (final entry in instances.entries) {
+    final peers = <String, dynamic>{};
+    for (final peer in entry.value.peers) {
+      peers[peer.publicKey] = wireGuardPeerPayload(peer);
+    }
+    if (peers.isEmpty) continue;
+    wireguardData[entry.key] = {'interface': entry.key, 'peers': peers};
+  }
+  if (interface.isEmpty) return wireguardData;
+  final target = wireguardData[interface];
+  return target is Map<String, dynamic> ? target : null;
+}
+
+/// One live peer in the legacy Interfaces/dashboard payload shape.
+Map<String, dynamic> wireGuardPeerPayload(WireGuardLivePeer peer) => {
+  'public_key': peer.publicKey,
+  'endpoint': peer.endpoint ?? 'N/A',
+  'last_handshake': peer.lastHandshake,
+  if (peer.name != null && peer.name!.isNotEmpty) 'name': peer.name,
+  'allowed_ips': normalizeWireGuardAllowedIps(peer.allowedIps),
+  'transfer_rx': ?peer.transferRx,
+  'transfer_tx': ?peer.transferTx,
+  'persistent_keepalive': ?peer.persistentKeepalive,
+};

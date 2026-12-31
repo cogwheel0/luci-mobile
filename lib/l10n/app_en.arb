@@ -921,14 +921,6 @@
   },
   "wireGuardReadOnlyHint": "Read-only: this account can view WireGuard but cannot change it.",
   "wireGuardStatusUnavailableHint": "Live status is unavailable; showing saved configuration.",
-  "wireGuardLiveStatusUnavailable": "Live status unavailable: {error}",
-  "@wireGuardLiveStatusUnavailable": {
-    "placeholders": {
-      "error": {
-        "type": "String"
-      }
-    }
-  },
   "wireGuardServer": "Server",
   "statusUnavailable": "Unavailable",
   "publicKey": "Public key",
@@ -1045,7 +1037,6 @@
       }
     }
   },
-  "wireGuardLiveStatusUnavailableShort": "Live status is unavailable; showing saved configuration.",
   "installStillUnavailable": "{package} was installed, but the feature is not available yet. Restart rpcd or reboot the router, then check again.",
   "@installStillUnavailable": {
     "placeholders": {

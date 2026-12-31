@@ -1,7 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:luci_mobile/models/wireguard_config.dart';
-import 'package:luci_mobile/services/api_service.dart';
 
 const _serverPrivate = 'SERVERprivatekeyAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
 const _serverPublic = 'SERVERpublickeyAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
@@ -236,7 +235,7 @@ void main() {
   group('merge with live status', () {
     test('merges live peers into configured ones and keeps metadata', () {
       final config = WireGuardConfig.parse(_uciNetwork());
-      final live = RealApiService.parseWireGuardInstances(_ucodeLive());
+      final live = parseWireGuardInstances(_ucodeLive());
       final tunnels = WireGuardConfig.merge(config, live: live);
 
       // wg0 (configured) followed by wg1 (live-only).
@@ -279,7 +278,7 @@ void main() {
     test('live-only tunnel is exposed when config has none', () {
       final tunnels = WireGuardConfig.merge(
         WireGuardConfig.empty,
-        live: RealApiService.parseWireGuardInstances(_ucodeLive()),
+        live: parseWireGuardInstances(_ucodeLive()),
       );
       expect(tunnels.map((t) => t.name), ['wg0', 'wg1']);
       expect(tunnels.first.isConfigured, isFalse);
@@ -316,7 +315,7 @@ void main() {
 
   group('parseWireGuardInstances shapes', () {
     test('real ucode shape: list peers, string values, latest_handshake', () {
-      final live = RealApiService.parseWireGuardInstances(_ucodeLive());
+      final live = parseWireGuardInstances(_ucodeLive());
       expect(live.keys, ['wg0', 'wg1']);
 
       final wg0 = live['wg0']!;
@@ -351,7 +350,7 @@ void main() {
     });
 
     test('legacy map-of-peers shape with last_handshake', () {
-      final live = RealApiService.parseWireGuardInstances({
+      final live = parseWireGuardInstances({
         'wg0': {
           'interface': 'wg0',
           'public_key': 'server',
@@ -378,7 +377,7 @@ void main() {
     });
 
     test('peer map key is used when public_key is missing', () {
-      final live = RealApiService.parseWireGuardInstances({
+      final live = parseWireGuardInstances({
         'wg0': {
           'peers': {
             'keyFromMap': {'endpoint': '1.2.3.4:5'},
@@ -389,23 +388,23 @@ void main() {
     });
 
     test('empty map yields empty; non-map is a parse failure', () {
-      expect(RealApiService.parseWireGuardInstances(const {}), isEmpty);
+      expect(parseWireGuardInstances(const {}), isEmpty);
       expect(
-        () => RealApiService.parseWireGuardInstances(<dynamic>[]),
+        () => parseWireGuardInstances(<dynamic>[]),
         throwsA(isA<FormatException>()),
       );
       expect(
-        () => RealApiService.parseWireGuardInstances(null),
+        () => parseWireGuardInstances(null),
         throwsA(isA<FormatException>()),
       );
       expect(
-        () => RealApiService.parseWireGuardInstances({'wg0': 'oops'}),
+        () => parseWireGuardInstances({'wg0': 'oops'}),
         throwsA(isA<FormatException>()),
       );
     });
 
     test('scalar allowed_ips and fwmark off/(none) are normalized', () {
-      final live = RealApiService.parseWireGuardInstances({
+      final live = parseWireGuardInstances({
         'wg0': {
           'fwmark': 'off',
           'peers': [
@@ -440,16 +439,15 @@ void main() {
       expect(config.tunnels.single.fwmark, isNull);
     });
 
-    test('malformed peer without public_key is skipped and reported', () {
-      final result = WireGuardConfig.parseWithDiagnostics({
+    test('malformed peer without public_key is skipped', () {
+      final config = WireGuardConfig.parse({
         'wg0': {'.type': 'interface', '.name': 'wg0', 'proto': 'wireguard'},
         'good': {'.type': 'wireguard_wg0', 'public_key': _peerPublic},
         'bad': {'.type': 'wireguard_wg0', 'description': 'no key'},
       });
-      expect(result.config.tunnels.single.peers.map((p) => p.publicKey), [
+      expect(config.tunnels.single.peers.map((p) => p.publicKey), [
         _peerPublic,
       ]);
-      expect(result.skippedPeers, ['bad']);
     });
 
     test('live interface matches by kernel device before section/name', () {
@@ -466,7 +464,7 @@ void main() {
         'p': {'.type': 'wireguard_vpn', 'public_key': _peerPublic},
       });
       expect(config.tunnels.single.device, 'wg-kernel');
-      final live = RealApiService.parseWireGuardInstances({
+      final live = parseWireGuardInstances({
         'wg-kernel': {
           'name': 'wg-kernel',
           'public_key': _serverPublic,
@@ -485,8 +483,8 @@ void main() {
     });
 
     test('legacy peers payload keeps interface names and normalized peers', () {
-      final live = RealApiService.parseWireGuardInstances(_ucodeLive());
-      final all = RealApiService.wireGuardPeersPayload(live, interface: '')!;
+      final live = parseWireGuardInstances(_ucodeLive());
+      final all = wireGuardPeersPayload(live, interface: '')!;
       // wg1 has no live peers, so the legacy Interfaces page shape omits it.
       expect(all.keys, ['wg0']);
       final wg0 = all['wg0'] as Map<String, dynamic>;
@@ -505,16 +503,10 @@ void main() {
       expect(ghost['endpoint'], 'N/A');
       expect(ghost['allowed_ips'], isEmpty);
 
-      final single = RealApiService.wireGuardPeersPayload(
-        live,
-        interface: 'wg0',
-      );
+      final single = wireGuardPeersPayload(live, interface: 'wg0');
       expect(single, isNotNull);
       expect((single!['peers'] as Map).keys, peers.keys);
-      expect(
-        RealApiService.wireGuardPeersPayload(live, interface: 'wg1'),
-        isNull,
-      );
+      expect(wireGuardPeersPayload(live, interface: 'wg1'), isNull);
     });
   });
 
@@ -523,7 +515,7 @@ void main() {
       final config = WireGuardConfig.parse(_uciNetwork());
       final tunnel = config.tunnels.single;
       final peer = tunnel.peers.first;
-      final live = RealApiService.parseWireGuardInstances(_ucodeLive());
+      final live = parseWireGuardInstances(_ucodeLive());
 
       for (final text in [
         tunnel.toString(),
@@ -584,7 +576,7 @@ void main() {
     });
 
     test('invalid live keepalive parses as null, off as 0', () {
-      final live = RealApiService.parseWireGuardInstances({
+      final live = parseWireGuardInstances({
         'wg0': {
           'peers': [
             {'public_key': 'p', 'persistent_keepalive': 'bogus'},

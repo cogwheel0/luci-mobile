@@ -5,6 +5,7 @@ import 'package:luci_mobile/design/luci_design_system.dart';
 import 'package:luci_mobile/l10n/failure_text.dart';
 import 'package:luci_mobile/l10n/luci_localizations.dart';
 import 'package:luci_mobile/state/wireguard_notifier.dart';
+import 'package:luci_mobile/models/wireguard_config.dart';
 import 'package:luci_mobile/state/wireguard_ui.dart';
 import 'package:luci_mobile/utils/format_bytes.dart';
 import 'package:luci_mobile/widgets/luci_app_bar.dart';
@@ -46,12 +47,13 @@ class _WireGuardTunnelScreenState extends ConsumerState<WireGuardTunnelScreen> {
     final manage = ref.watch(wireGuardManageProvider);
     final async = ref.watch(wireGuardTunnelProvider(widget.tunnelName));
     final overview = ref.watch(wireGuardOverviewProvider).value;
+    final nowSeconds = ref.watch(wireGuardNowSecondsProvider)();
 
     final grouped = PlatformUiCapabilities.isIOS
         ? CupertinoColors.systemGroupedBackground.resolveFrom(context)
         : null;
 
-    return AdaptiveLuciScaffold(
+    return WireGuardPageScaffold(
       backgroundColor: grouped,
       appBar: LuciAppBar(
         title: widget.tunnelName,
@@ -88,6 +90,7 @@ class _WireGuardTunnelScreenState extends ConsumerState<WireGuardTunnelScreen> {
               tunnel,
               readOnly: !manage.available,
               liveUnavailable: overview?.liveStatusUnavailable ?? false,
+              nowSeconds: nowSeconds,
             );
           },
         ),
@@ -97,14 +100,15 @@ class _WireGuardTunnelScreenState extends ConsumerState<WireGuardTunnelScreen> {
 
   Widget _detail(
     BuildContext context,
-    WireGuardTunnelView tunnel, {
+    WireGuardTunnel tunnel, {
     required bool readOnly,
     required bool liveUnavailable,
+    required int nowSeconds,
   }) {
     final l10n = context.l10n;
     final notices = <Widget>[
       if (readOnly) const WireGuardReadOnlyBanner(),
-      if (liveUnavailable && !tunnel.liveStatusAvailable)
+      if (liveUnavailable && !tunnel.statusKnown)
         Padding(
           padding: const EdgeInsets.fromLTRB(
             LuciSpacing.md,
@@ -130,7 +134,7 @@ class _WireGuardTunnelScreenState extends ConsumerState<WireGuardTunnelScreen> {
           AdaptiveFormSection(
             header: l10n.wireGuardServer,
             children: [
-              for (final field in _serverFields(context, tunnel))
+              for (final field in _serverFields(context, tunnel, nowSeconds))
                 AdaptiveFormValueRow(
                   label: field.label,
                   value: field.value,
@@ -142,7 +146,12 @@ class _WireGuardTunnelScreenState extends ConsumerState<WireGuardTunnelScreen> {
             AdaptiveFormSection(
               header: peer.displayName,
               children: [
-                for (final field in _peerFields(context, peer))
+                for (final field in _peerFields(
+                  context,
+                  peer,
+                  tunnel.statusKnown,
+                  nowSeconds,
+                ))
                   AdaptiveFormValueRow(
                     label: field.label,
                     value: field.value,
@@ -169,7 +178,7 @@ class _WireGuardTunnelScreenState extends ConsumerState<WireGuardTunnelScreen> {
         _androidCard(
           context,
           header: l10n.wireGuardServer,
-          fields: _serverFields(context, tunnel),
+          fields: _serverFields(context, tunnel, nowSeconds),
         ),
         if (tunnel.peers.isEmpty)
           Padding(
@@ -184,17 +193,34 @@ class _WireGuardTunnelScreenState extends ConsumerState<WireGuardTunnelScreen> {
             _androidCard(
               context,
               header: peer.displayName,
-              fields: _peerFields(context, peer),
+              fields: _peerFields(
+                context,
+                peer,
+                tunnel.statusKnown,
+                nowSeconds,
+              ),
               trailing: WireGuardStatusPill(
-                label: _peerStatusText(context, peer),
-                active: peer.connected && !peer.disabled,
+                label: _peerStatusText(
+                  context,
+                  peer,
+                  tunnel.statusKnown,
+                  nowSeconds,
+                ),
+                active:
+                    tunnel.statusKnown &&
+                    peer.isConnectedAt(nowSeconds) &&
+                    !peer.disabled,
               ),
             ),
       ],
     );
   }
 
-  List<_Field> _serverFields(BuildContext context, WireGuardTunnelView tunnel) {
+  List<_Field> _serverFields(
+    BuildContext context,
+    WireGuardTunnel tunnel,
+    int nowSeconds,
+  ) {
     final l10n = context.l10n;
     return [
       (
@@ -202,12 +228,16 @@ class _WireGuardTunnelScreenState extends ConsumerState<WireGuardTunnelScreen> {
         value: tunnel.statusText(context),
         selectable: false,
       ),
-      if (tunnel.publicKey != null)
-        (label: l10n.publicKey, value: tunnel.publicKey!, selectable: true),
-      if (tunnel.listenPort != null)
+      if (tunnel.effectivePublicKey != null)
+        (
+          label: l10n.publicKey,
+          value: tunnel.effectivePublicKey!,
+          selectable: true,
+        ),
+      if (tunnel.listenPortKnown)
         (
           label: l10n.listenPort,
-          value: '${tunnel.listenPort}',
+          value: '${tunnel.effectiveListenPort}',
           selectable: false,
         ),
       if (tunnel.addresses.isNotEmpty)
@@ -218,31 +248,44 @@ class _WireGuardTunnelScreenState extends ConsumerState<WireGuardTunnelScreen> {
         ),
       if (tunnel.mtu != null)
         (label: l10n.mtu, value: '${tunnel.mtu}', selectable: false),
-      if (tunnel.fwmark != null && tunnel.fwmark!.isNotEmpty)
-        (label: l10n.fwmark, value: tunnel.fwmark!, selectable: true),
+      if (tunnel.displayedFwmark != null && tunnel.displayedFwmark!.isNotEmpty)
+        (label: l10n.fwmark, value: tunnel.displayedFwmark!, selectable: true),
       (
         label: l10n.peers,
-        value: tunnel.peerSummaryText(context),
+        value: tunnel.peerSummaryText(context, nowSeconds),
         selectable: false,
       ),
     ];
   }
 
-  static String _peerStatusText(BuildContext context, WireGuardPeerView peer) {
+  static String _peerStatusText(
+    BuildContext context,
+    WireGuardPeerStatus peer,
+    bool tunnelStatusKnown,
+    int nowSeconds,
+  ) {
     final l10n = context.l10n;
     if (peer.disabled) return l10n.disabled;
-    if (!peer.statusKnown) return l10n.statusUnavailable;
-    return peer.connected ? l10n.connected : l10n.disconnected;
+    if (!tunnelStatusKnown) return l10n.statusUnavailable;
+    return peer.isConnectedAt(nowSeconds) ? l10n.connected : l10n.disconnected;
   }
 
-  List<_Field> _peerFields(BuildContext context, WireGuardPeerView peer) {
+  List<_Field> _peerFields(
+    BuildContext context,
+    WireGuardPeerStatus peer,
+    bool tunnelStatusKnown,
+    int nowSeconds,
+  ) {
     final l10n = context.l10n;
+    final endpoint = peer.effectiveEndpoint;
+    final status = _peerStatusText(
+      context,
+      peer,
+      tunnelStatusKnown,
+      nowSeconds,
+    );
     return [
-      (
-        label: l10n.statusLabel,
-        value: _peerStatusText(context, peer),
-        selectable: false,
-      ),
+      (label: l10n.statusLabel, value: status, selectable: false),
       (label: l10n.publicKey, value: peer.publicKey, selectable: true),
       if (peer.allowedIps.isNotEmpty)
         (
@@ -252,33 +295,33 @@ class _WireGuardTunnelScreenState extends ConsumerState<WireGuardTunnelScreen> {
         ),
       (
         label: l10n.endpoint,
-        value: peer.endpoint ?? l10n.none,
-        selectable: peer.endpoint != null && peer.endpoint!.isNotEmpty,
+        value: endpoint ?? l10n.none,
+        selectable: endpoint != null && endpoint.isNotEmpty,
       ),
       (
         label: l10n.lastHandshake,
-        value: peer.statusKnown
-            ? formatHandshake(context, peer.lastHandshake)
+        value: tunnelStatusKnown
+            ? formatHandshake(context, peer.lastHandshakeTime)
             : l10n.statusUnavailable,
         selectable: false,
       ),
       (
         label: l10n.received,
-        value: peer.rxBytes == null
+        value: peer.transferRx == null
             ? l10n.statusUnavailable
-            : formatBytes(peer.rxBytes!, decimals: 2),
+            : formatBytes(peer.transferRx!, decimals: 2),
         selectable: false,
       ),
       (
         label: l10n.transmitted,
-        value: peer.txBytes == null
+        value: peer.transferTx == null
             ? l10n.statusUnavailable
-            : formatBytes(peer.txBytes!, decimals: 2),
+            : formatBytes(peer.transferTx!, decimals: 2),
         selectable: false,
       ),
       (
         label: l10n.persistentKeepalive,
-        value: formatKeepalive(context, peer.persistentKeepalive),
+        value: formatKeepalive(context, peer.effectivePersistentKeepalive),
         selectable: false,
       ),
     ];

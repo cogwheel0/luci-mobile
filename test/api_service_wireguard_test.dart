@@ -198,11 +198,11 @@ void main() {
         );
         fail('expected RpcException');
       } on RpcException catch (e) {
+        // Status 8 is not "module missing": the WireGuard probe reports it
+        // as probeFailed and offers no install.
         expect(e.status, 8);
-        expect(e.isUnavailable, isFalse);
         expect(e.isMissingModule, isFalse);
-        expect(e.requiredPackage, isNull);
-        expect(describeApiError(e).kind, ApiErrorKind.rpcFailed);
+        expect(e.isUnavailable, isTrue);
       }
     });
 

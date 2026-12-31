@@ -185,11 +185,7 @@ class CapabilityService {
         return WireGuardModuleState.missing;
       }
       if (e.isAccessDenied) return WireGuardModuleState.denied;
-      Logger.exception(
-        'Capability probe: luci.wireguard failed',
-        RealApiService.redactDioExceptionIfDio(e),
-        stack,
-      );
+      Logger.exception('Capability probe: luci.wireguard failed', e, stack);
       return WireGuardModuleState.probeFailed;
     } catch (e, stack) {
       // A malformed success body (non-map, non-object interface, non-list

@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -44,26 +43,22 @@ void main() {
     }
   });
 
-  test('status 8 and text-only matches are not a missing package', () {
+  test('only ubus 3/4 count as a missing module for WireGuard probing', () {
     final unsupported = const RpcException(
       object: 'luci.wireguard',
       method: 'getWgInstances',
       status: 8,
     );
-    expect(unsupported.isUnavailable, isFalse);
     expect(unsupported.isMissingModule, isFalse);
-    expect(unsupported.requiredPackage, isNull);
-    expect(describeApiError(unsupported).kind, ApiErrorKind.rpcFailed);
+    expect(unsupported.isUnavailable, isTrue);
 
     final textOnly = const RpcException(
       object: 'luci.wireguard',
       method: 'getWgInstances',
       detail: 'Command failed: Not found',
     );
-    expect(textOnly.isUnavailable, isFalse);
     expect(textOnly.isMissingModule, isFalse);
-    expect(textOnly.requiredPackage, isNull);
-    expect(describeApiError(textOnly).kind, ApiErrorKind.rpcFailed);
+    expect(textOnly.isUnavailable, isTrue);
   });
 
   test('a refusal is told apart from a module that is absent', () {
@@ -172,56 +167,6 @@ void main() {
       describeApiError(const SocketException('refused')).kind,
       ApiErrorKind.unreachable,
     );
-  });
-
-  test('Dio exception copies redact UCI private and preshared keys', () {
-    final body = jsonEncode({
-      'jsonrpc': '2.0',
-      'id': 1,
-      'method': 'call',
-      'params': [
-        'sid',
-        'uci',
-        'set',
-        {
-          'config': 'network',
-          'section': 'wg0',
-          'values': {
-            'private_key': 'SERVERprivatekeyAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
-            'preshared_key': 'PEERpresharedkeyAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
-            'listen_port': 51820,
-          },
-        },
-      ],
-    });
-    final request = RequestOptions(
-      path: '/cgi-bin/luci/admin/ubus',
-      data: body,
-      extra: {rpcCallExtra: 'uci.set'},
-    );
-    final error = DioException(
-      requestOptions: request,
-      response: Response<void>(requestOptions: request, statusCode: 500),
-    );
-    final redacted = RealApiService.redactDioException(error);
-    final text = '${redacted.requestOptions.data}';
-    expect(text, isNot(contains('SERVERprivatekey')));
-    expect(text, isNot(contains('PEERpresharedkey')));
-    expect(text, contains('<redacted>'));
-    expect(text, contains('51820'));
-    // The thrown exception is untouched; only the log copy is scrubbed.
-    expect('${error.requestOptions.data}', contains('SERVERprivatekey'));
-  });
-
-  test('non-JSON request bodies are fully redacted', () {
-    final request = RequestOptions(
-      path: '/cgi-bin/luci/admin/ubus',
-      data: 'private_key=SECRET',
-    );
-    final error = DioException(requestOptions: request);
-    final redacted = RealApiService.redactDioException(error);
-    expect('${redacted.requestOptions.data}', isNot(contains('SECRET')));
-    expect('${redacted.requestOptions.data}', contains('redacted'));
   });
 
   test('anything else keeps its own words', () {

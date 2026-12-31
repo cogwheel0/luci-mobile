@@ -8,8 +8,7 @@ import 'package:luci_mobile/config/app_config.dart';
 import 'package:luci_mobile/models/service_status.dart';
 import 'package:luci_mobile/models/station_info.dart';
 import 'package:luci_mobile/models/wireguard_config.dart';
-import 'package:luci_mobile/services/api_service.dart'
-    show RealApiService, RpcException;
+import 'package:luci_mobile/services/api_service.dart' show RpcException;
 
 /// Reviewer-mode scenarios for the parts a router can be in a different state
 /// from the stock demo router.
@@ -435,7 +434,7 @@ class MockApiService implements IApiService {
     );
     if (result is List && result.length > 1 && result[0] == 0) {
       try {
-        return RealApiService.parseWireGuardInstances(result[1]);
+        return parseWireGuardInstances(result[1]);
       } on FormatException catch (e) {
         throw RpcException(
           object: 'luci.wireguard',
@@ -468,10 +467,7 @@ class MockApiService implements IApiService {
         sysauth: sysauth,
         useHttps: useHttps,
       );
-      return RealApiService.wireGuardPeersPayload(
-        instances,
-        interface: interface,
-      );
+      return wireGuardPeersPayload(instances, interface: interface);
     } catch (e) {
       // Log error and return comprehensive default mock data
       debugPrint('MockApiService: Failed to load WireGuard peers data: $e');

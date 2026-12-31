@@ -135,7 +135,7 @@ class _ProbeApi extends MockApiService {
   }) async {
     calls.add('wireguard');
     if (wireGuardError != null) throw wireGuardError!;
-    return RealApiService.parseWireGuardInstances(wireGuardData);
+    return parseWireGuardInstances(wireGuardData);
   }
 }
 
