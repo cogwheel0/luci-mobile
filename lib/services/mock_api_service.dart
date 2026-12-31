@@ -1254,6 +1254,7 @@ class MockApiService implements IApiService {
     required String command,
     List<String> params = const [],
     BuildContext? context,
+    Duration? receiveTimeout,
   }) async {
     await Future.delayed(const Duration(milliseconds: 500));
     // Package-manager calls through `file.exec`: record the installed
@@ -1264,6 +1265,7 @@ class MockApiService implements IApiService {
         (params.first == 'add' || params.first == 'install')) {
       _installedPackages.add(params[1]);
     }
+    final isUpdate = params.isNotEmpty && params.first == 'update';
     // Realistic rpcd `file.exec` reply: ubus status 0, data is a map with the
     // command's exit code and captured streams. `package-manager-call`
     // returns its own JSON in stdout.
@@ -1275,7 +1277,7 @@ class MockApiService implements IApiService {
           'code': 0,
           'stdout': jsonEncode({
             'code': 0,
-            'pkmcmd': 'install $pkg',
+            'pkmcmd': isUpdate ? 'update' : 'install $pkg',
             'stdout': '',
           }),
           'stderr': '',

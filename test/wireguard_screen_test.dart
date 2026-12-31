@@ -9,6 +9,7 @@ import 'package:luci_mobile/models/wireguard_config.dart';
 import 'package:luci_mobile/screens/wireguard_screen.dart';
 import 'package:luci_mobile/state/feature_providers.dart';
 import 'package:luci_mobile/state/wireguard_notifier.dart';
+import 'package:luci_mobile/state/wireguard_ui.dart';
 import 'package:luci_mobile/widgets/luci_loading_states.dart';
 import 'package:luci_mobile/widgets/platform_ui/platform_ui.dart';
 import 'package:material_ui/material_ui.dart';
@@ -93,6 +94,7 @@ Future<void> _pumpScreen(
           ),
         ),
         wireguardLiveProvider.overrideWith((ref) async => live),
+        wireGuardNowSecondsProvider.overrideWithValue(() => 1700000060),
       ],
       child: const MaterialApp(home: WireGuardScreen()),
     ),
@@ -154,6 +156,7 @@ void main() {
           wireguardLiveProvider.overrideWith(
             (ref) async => WireGuardLiveStatus.empty,
           ),
+          wireGuardNowSecondsProvider.overrideWithValue(() => 1700000060),
         ],
         child: const MaterialApp(home: WireGuardScreen()),
       ),
@@ -186,6 +189,7 @@ void main() {
           wireguardLiveProvider.overrideWith(
             (ref) async => WireGuardLiveStatus.empty,
           ),
+          wireGuardNowSecondsProvider.overrideWithValue(() => 1700000060),
         ],
         child: const MaterialApp(home: WireGuardScreen()),
       ),
@@ -314,6 +318,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(find.text('wg0'), findsOneWidget);
+
+    // Open the detail screen at the same scale and check it too.
+    await tester.tap(find.text('wg0'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Server'), findsOneWidget);
+    expect(find.text('Phone'), findsOneWidget);
   });
 
   testWidgets('tapping a tunnel opens its detail screen', (tester) async {

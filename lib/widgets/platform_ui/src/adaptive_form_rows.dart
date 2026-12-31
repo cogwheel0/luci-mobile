@@ -1,4 +1,7 @@
+import 'dart:math' as math;
+
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -263,23 +266,149 @@ class _RowLabel extends StatelessWidget {
 }
 
 /// The label/value pair of an iOS form row: the label takes at most half the
-/// row and wraps, the value fills the rest. Uses [Flex] rather than a
-/// LayoutBuilder so it reports intrinsic sizes inside a Material dialog's
-/// [IntrinsicWidth].
-class _LabelValueRow extends StatelessWidget {
-  const _LabelValueRow({required this.label, required this.value});
+/// row (wrapping if longer), the value fills the rest and stays at the
+/// trailing edge.
+///
+/// A custom layout rather than a [Row]/[Flex]: a `Flexible(flex: 1)` +
+/// `Expanded(flex: 1)` split reserves half the row for a short label, and a
+/// [LayoutBuilder] cannot report intrinsic sizes inside a Material dialog's
+/// [IntrinsicWidth]. This lays the label out at its natural width, capped to
+/// half the row, and gives the value all the remaining width.
+class _LabelValueRow extends MultiChildRenderObjectWidget {
+  _LabelValueRow({required Widget label, required Widget value})
+    : super(children: [label, value]);
 
-  final Widget label;
-  final Widget value;
+  static const double gap = 16;
 
   @override
-  Widget build(BuildContext context) => Row(
-    children: [
-      Flexible(flex: 1, child: label),
-      const SizedBox(width: 16),
-      Expanded(flex: 1, child: value),
-    ],
-  );
+  _RenderLabelValueRow createRenderObject(BuildContext context) =>
+      _RenderLabelValueRow(gap: gap);
+}
+
+class _LabelValueRowParentData extends ContainerBoxParentData<RenderBox> {}
+
+class _RenderLabelValueRow extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _LabelValueRowParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _LabelValueRowParentData> {
+  _RenderLabelValueRow({required this.gap});
+
+  final double gap;
+
+  RenderBox? get _label => childCount > 0 ? firstChild : null;
+  RenderBox? get _value {
+    final label = _label;
+    return label == null ? null : childAfter(label);
+  }
+
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _LabelValueRowParentData) {
+      child.parentData = _LabelValueRowParentData();
+    }
+  }
+
+  @override
+  void performLayout() {
+    final label = _label;
+    final value = _value;
+    final maxWidth = constraints.maxWidth;
+    final capped = maxWidth.isFinite;
+    final maxLabelWidth = capped ? maxWidth * 0.5 : double.infinity;
+    var labelWidth = 0.0;
+    if (label != null) {
+      label.layout(
+        BoxConstraints(maxWidth: maxLabelWidth),
+        parentUsesSize: true,
+      );
+      labelWidth = label.size.width;
+    }
+    var valueWidth = 0.0;
+    if (value != null) {
+      final remaining = capped
+          ? math.max(0.0, maxWidth - labelWidth - gap)
+          : double.infinity;
+      value.layout(
+        BoxConstraints(minWidth: capped ? remaining : 0, maxWidth: remaining),
+        parentUsesSize: true,
+      );
+      valueWidth = value.size.width;
+    }
+    final totalWidth = label == null || value == null
+        ? labelWidth + valueWidth
+        : labelWidth + gap + valueWidth;
+    final height = math.max(label?.size.height ?? 0, value?.size.height ?? 0);
+    size = constraints.constrain(Size(totalWidth, height));
+    if (label != null) {
+      final data = label.parentData as _LabelValueRowParentData;
+      data.offset = Offset(0, (size.height - label.size.height) / 2);
+    }
+    if (value != null) {
+      final data = value.parentData as _LabelValueRowParentData;
+      final x = capped ? size.width - value.size.width : labelWidth + gap;
+      data.offset = Offset(x, (size.height - value.size.height) / 2);
+    }
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    defaultPaint(context, offset);
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      defaultHitTestChildren(result, position: position);
+
+  @override
+  double computeMinIntrinsicWidth(double height) =>
+      _intrinsicWidth(height, (child, h) => child.getMinIntrinsicWidth(h));
+
+  @override
+  double computeMaxIntrinsicWidth(double height) =>
+      _intrinsicWidth(height, (child, h) => child.getMaxIntrinsicWidth(h));
+
+  double _intrinsicWidth(
+    double height,
+    double Function(RenderBox child, double height) measure,
+  ) {
+    final label = _label;
+    final value = _value;
+    var width = 0.0;
+    if (label != null) width += measure(label, height);
+    if (label != null && value != null) width += gap;
+    if (value != null) width += measure(value, height);
+    return width;
+  }
+
+  @override
+  double computeMinIntrinsicHeight(double width) =>
+      _intrinsicHeight(width, (child, w) => child.getMinIntrinsicHeight(w));
+
+  @override
+  double computeMaxIntrinsicHeight(double width) =>
+      _intrinsicHeight(width, (child, w) => child.getMaxIntrinsicHeight(w));
+
+  double _intrinsicHeight(
+    double width,
+    double Function(RenderBox child, double width) measure,
+  ) {
+    final label = _label;
+    final value = _value;
+    final labelWidth = width.isFinite
+        ? math
+              .min(width * 0.5, label == null ? 0.0 : measure(label, width))
+              .toDouble()
+        : (label == null ? 0.0 : measure(label, width));
+    var height = 0.0;
+    if (label != null) height = math.max(height, measure(label, labelWidth));
+    if (value != null) {
+      final valueWidth = width.isFinite
+          ? math.max(0.0, width - labelWidth - (label == null ? 0 : gap))
+          : width;
+      height = math.max(height, measure(value, valueWidth));
+    }
+    return height;
+  }
 }
 
 /// iOS's body text, 17 point with its own tracking: the Material text
@@ -1152,21 +1281,16 @@ class AdaptiveFormValueRow extends StatelessWidget {
   Widget build(BuildContext context) {
     if (!PlatformUiCapabilities.isIOS) {
       // No LayoutBuilder here: this row sits inside a Material dialog's
-      // IntrinsicWidth, which cannot measure LayoutBuilder children. Flexible
-      // lets a long label wrap instead of overflowing.
+      // IntrinsicWidth, which cannot measure LayoutBuilder children. The
+      // label takes its natural width up to half the row and the end-aligned
+      // value fills the rest to the trailing edge; a long label wraps.
       return MergeSemantics(
-        child: Row(
-          children: [
-            Flexible(flex: 2, child: Text(label)),
-            const SizedBox(width: 16),
-            Expanded(
-              flex: 3,
-              child: _value(
-                context,
-                valueColor == null ? null : TextStyle(color: valueColor),
-              ),
-            ),
-          ],
+        child: _LabelValueRow(
+          label: Text(label),
+          value: _value(
+            context,
+            valueColor == null ? null : TextStyle(color: valueColor),
+          ),
         ),
       );
     }

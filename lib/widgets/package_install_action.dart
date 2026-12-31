@@ -135,6 +135,12 @@ class _PackageInstallActionState extends ConsumerState<PackageInstallAction> {
       manager: manager,
     );
     final helperCommand = PackageInstallService.helperCommandFor(package);
+    // Known manager -> manager command (`apk add` / `opkg install`); unknown
+    // -> the generic helper invocation. A known manager with the helper
+    // missing (`unsupported`) must not point at that unavailable helper.
+    final manualCommand = manager != null
+        ? PackageInstallService.displayCommandFor(package, manager: manager)
+        : helperCommand;
     final canTry =
         manager != null &&
         (caps == null || canOfferInAppInstall(caps, package));
@@ -164,58 +170,98 @@ class _PackageInstallActionState extends ConsumerState<PackageInstallAction> {
       _stillUnavailable = false;
     });
 
+    // Keep a navigator-level context so the outcome can still be reported
+    // if this action leaves the tree while the capability refresh runs.
+    final rootContext = Navigator.maybeOf(
+      context,
+      rootNavigator: true,
+    )?.context;
+    final onInstalled = widget.onInstalled;
+    void announce(String message, {AdaptiveSnackBarType? type}) {
+      final target = rootContext ?? (mounted ? context : null);
+      if (target == null) return;
+      AdaptiveSnackBar.show(
+        target,
+        message: message,
+        type: type ?? AdaptiveSnackBarType.info,
+      );
+    }
+
     try {
       final outcome = await ref
           .read(packageInstallControllerProvider)
           .installAndRefresh(package);
-      if (!mounted) return;
       final result = outcome.result;
       if (result == null) {
         // No active session/API: fall back to the manual hint, not a spinner.
-        setState(() => _busy = false);
-        await _showManual(command: helperCommand, reason: null);
+        if (mounted) setState(() => _busy = false);
+        await _showManual(command: manualCommand, reason: null);
+        return;
+      }
+      if (result.kind == PackageInstallOutcomeKind.uncertain) {
+        // The call timed out; the router may still be installing. Report the
+        // unknown outcome and offer "Check again" rather than re-offering
+        // Install immediately.
+        if (mounted) {
+          setState(() {
+            _busy = false;
+            _stillUnavailable = true;
+            _error = l10n.installUncertain;
+            _detail = result.message;
+            _commandHint = null;
+          });
+        } else {
+          announce(l10n.installUncertain);
+        }
         return;
       }
       if (result.succeeded) {
         // The package manager finished. Let the host invalidate/refresh its
         // providers now, then report whether the feature became available.
-        widget.onInstalled?.call();
+        onInstalled?.call();
         if (outcome.packageStillMissing || outcome.refreshFailed) {
-          setState(() {
-            _busy = false;
-            _stillUnavailable = true;
-            _error = l10n.installStillUnavailable(package);
-            _detail = outcome.refreshFailed
-                ? apiErrorText(context, outcome.refreshError ?? '')
-                : null;
-            _commandHint = null;
-          });
+          if (mounted) {
+            setState(() {
+              _busy = false;
+              _stillUnavailable = true;
+              _error = l10n.installStillUnavailable(package);
+              _detail = outcome.refreshFailed
+                  ? apiErrorText(context, outcome.refreshError ?? '')
+                  : null;
+              _commandHint = null;
+            });
+          } else {
+            announce(l10n.installStillUnavailable(package));
+          }
           return;
         }
-        setState(() => _busy = false);
-        AdaptiveSnackBar.show(
-          context,
-          message: l10n.installDone(package),
-          type: AdaptiveSnackBarType.success,
-        );
+        if (mounted) setState(() => _busy = false);
+        announce(l10n.installDone(package), type: AdaptiveSnackBarType.success);
         return;
       }
       if (result.needsManual) {
-        setState(() => _busy = false);
+        if (mounted) setState(() => _busy = false);
+        // A known manager whose helper is missing (`unsupported`) gets its
+        // manager command; a permission denial keeps the ACL helper.
+        final command = result.kind == PackageInstallOutcomeKind.unsupported
+            ? manualCommand
+            : helperCommand;
         await _showManual(
-          command: helperCommand,
+          command: command,
           reason: l10n.installPermissionHint,
           detail: result.message,
         );
         return;
       }
-      setState(() {
-        _busy = false;
-        _commandHint = result.command.display;
-        _error = l10n.installFailed(package);
-        _detail = result.message ?? result.stderr;
-        _stillUnavailable = false;
-      });
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _commandHint = result.command.display;
+          _error = l10n.installFailed(package);
+          _detail = result.message ?? result.stderr;
+          _stillUnavailable = false;
+        });
+      }
     } on InvalidPackageNameException {
       if (mounted) {
         setState(() {

@@ -195,10 +195,9 @@ extension WireGuardTunnelDisplay on WireGuardTunnelView {
     return up ? l10n.interfaceUp : l10n.interfaceDown;
   }
 
-  /// "1 peer" / "2 peers".
+  /// "1 peer" / "2 peers", selected by the locale's plural rules.
   String peerCountText(BuildContext context) {
-    final l10n = context.l10n;
-    return peerCount == 1 ? l10n.peerCountOne : l10n.peerCountMany(peerCount);
+    return context.l10n.peerCount(peerCount);
   }
 
   /// "3 of 5 connected" when live status is known.

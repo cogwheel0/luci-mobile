@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -26,8 +27,11 @@ class _RecordingApi extends MockApiService {
   _RecordingApi();
 
   final calls = <(String, List<String>)>[];
+  final timeouts = <Duration?>[];
   Object? error;
   dynamic reply;
+  bool failUpdate = false;
+  Object? updateError;
 
   @override
   Future<dynamic> systemExec(
@@ -37,8 +41,32 @@ class _RecordingApi extends MockApiService {
     required String command,
     List<String> params = const [],
     BuildContext? context,
+    Duration? receiveTimeout,
   }) async {
     calls.add((command, List<String>.from(params)));
+    timeouts.add(receiveTimeout);
+    final isUpdate = params.isNotEmpty && params.first == 'update';
+    if (isUpdate) {
+      if (failUpdate) {
+        throw updateError ??
+            [
+              0,
+              {
+                'code': 1,
+                'stdout': '',
+                'stderr': 'Collected errors: update failed',
+              },
+            ];
+      }
+      return [
+        0,
+        {
+          'code': 0,
+          'stdout': '{"code":0,"pkmcmd":"update","stdout":""}',
+          'stderr': '',
+        },
+      ];
+    }
     if (error != null) throw error!;
     return reply ??
         [
@@ -181,8 +209,17 @@ void main() {
           manager: PackageManager.apk,
         );
 
-        expect(api.calls.single.$1, '/usr/libexec/package-manager-call');
-        expect(api.calls.single.$2, ['install', 'luci-proto-wireguard']);
+        // Lists are refreshed before the install so an empty opkg index does
+        // not fail the install.
+        expect(api.calls, hasLength(2));
+        expect(api.calls[0].$1, '/usr/libexec/package-manager-call');
+        expect(api.calls[0].$2, ['update']);
+        expect(api.calls[1].$1, '/usr/libexec/package-manager-call');
+        expect(api.calls[1].$2, ['install', 'luci-proto-wireguard']);
+        expect(
+          api.timeouts,
+          everyElement(PackageInstallService.installReceiveTimeout),
+        );
         expect(result.kind, PackageInstallOutcomeKind.installed);
         expect(result.command.display, 'apk add luci-proto-wireguard');
         expect(result.succeeded, isTrue);
@@ -194,8 +231,10 @@ void main() {
       final result = await PackageInstallService(api)
           .install(_session, 'sqm-scripts', manager: PackageManager.opkg);
 
-      expect(api.calls.single.$1, '/usr/libexec/package-manager-call');
-      expect(api.calls.single.$2, ['install', 'sqm-scripts']);
+      expect(api.calls.map((c) => c.$2).toList(), [
+        ['update'],
+        ['install', 'sqm-scripts'],
+      ]);
       expect(result.kind, PackageInstallOutcomeKind.installed);
     });
 
@@ -282,6 +321,31 @@ void main() {
       ).install(_session, 'luci-proto-wireguard', manager: PackageManager.apk);
       expect(result.kind, PackageInstallOutcomeKind.alreadyInstalled);
       expect(result.succeeded, isTrue);
+    });
+
+    test('an update failure is reported and stops before install', () async {
+      final api = _RecordingApi()..failUpdate = true;
+      final result = await PackageInstallService(
+        api,
+      ).install(_session, 'luci-proto-wireguard', manager: PackageManager.opkg);
+      expect(result.kind, PackageInstallOutcomeKind.failed);
+      expect(result.message, contains('update failed'));
+      expect(api.calls.map((c) => c.$2).toList(), [
+        ['update'],
+      ]);
+    });
+
+    test('a receive timeout during install is uncertain, not failed', () async {
+      final api = _RecordingApi()
+        ..error = DioException(
+          requestOptions: RequestOptions(path: '/cgi-bin/luci/admin/ubus'),
+          type: DioExceptionType.receiveTimeout,
+        );
+      final result = await PackageInstallService(
+        api,
+      ).install(_session, 'luci-proto-wireguard', manager: PackageManager.apk);
+      expect(result.kind, PackageInstallOutcomeKind.uncertain);
+      expect(result.succeeded, isFalse);
     });
 
     test('an unsafe name never reaches the router', () async {
@@ -410,14 +474,43 @@ void main() {
         ),
         isTrue,
       );
-      // A wildcard object without `file` named is not a positive grant.
+      // A full-access wildcard grant covers file.exec, matching
+      // RouterCapabilities.allows.
       expect(
         PackageInstallService.likelyAllowed(
           acl: const {
             '*': {'*'},
           },
         ),
+        isTrue,
+      );
+      // Wildcard object with a matching function glob.
+      expect(
+        PackageInstallService.likelyAllowed(
+          acl: const {
+            'f*': {'ex*'},
+          },
+        ),
+        isTrue,
+      );
+      // A wildcard object granting only another function does not count.
+      expect(
+        PackageInstallService.likelyAllowed(
+          acl: const {
+            '*': {'read'},
+          },
+        ),
         isFalse,
+      );
+      // An unprobed file.exec is unknown, not a denial.
+      expect(
+        PackageInstallService.likelyAllowed(
+          acl: const {
+            'uci': {'*'},
+          },
+          unprobedFunctions: const {'file.exec'},
+        ),
+        isTrue,
       );
     });
 
@@ -502,6 +595,34 @@ void main() {
         WireGuardModuleState.present,
       );
     });
+
+    test('installAndRefresh re-probes capabilities after an uncertain '
+        'timeout instead of reporting a definite failure', () async {
+      final capsBefore = await container.read(capabilitiesProvider.future);
+      var refreshed = 0;
+      final c = ProviderContainer(
+        overrides: [
+          appStateProvider.overrideWith((ref) => appState),
+          packageInstallServiceProvider.overrideWith(
+            (ref) => _UncertainInstallService(ref),
+          ),
+        ],
+      );
+      addTearDown(c.dispose);
+      c.listen(capabilitiesProvider, (_, _) => refreshed++);
+      await c.read(capabilitiesProvider.future);
+      final controller = c.read(packageInstallControllerProvider);
+      final outcome = await controller.installAndRefresh(
+        'luci-proto-wireguard',
+      );
+      expect(outcome.result, isNotNull);
+      expect(outcome.result!.kind, PackageInstallOutcomeKind.uncertain);
+      expect(outcome.result!.succeeded, isFalse);
+      // Capabilities were re-probed after the timeout.
+      expect(refreshed, greaterThanOrEqualTo(2));
+      expect(outcome.capabilities, isNotNull);
+      expect(outcome.capabilities!.wireguardModule, capsBefore.wireguardModule);
+    });
   });
 }
 
@@ -513,4 +634,28 @@ class _TestAppState extends AppState {
         ),
         authService: MockAuthService(),
       );
+}
+
+class _UncertainInstallService extends PackageInstallService {
+  _UncertainInstallService(Ref ref) : super(ref.read(apiServiceProvider)!);
+
+  @override
+  Future<PackageInstallResult> install(
+    RouterSession session,
+    String package, {
+    PackageManager? manager,
+    Map<String, Set<String>>? ubusAcl,
+    Set<String> unprobedFunctions = const {},
+    String? binaryPath,
+    Duration receiveTimeout = PackageInstallService.installReceiveTimeout,
+  }) async {
+    return PackageInstallResult(
+      kind: PackageInstallOutcomeKind.uncertain,
+      command: PackageInstallCommand.forPackage(
+        package,
+        manager: PackageManager.apk,
+      ),
+      message: 'receive timeout',
+    );
+  }
 }

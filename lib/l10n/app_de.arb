@@ -560,8 +560,7 @@
   "addresses": "Adressen",
   "mtu": "MTU",
   "peers": "Peers",
-  "peerCountOne": "1 Peer",
-  "peerCountMany": "{count} Peers",
+  "peerCount": "{count, plural, one{1 Peer} other{{count} Peers}}",
   "connectedPeersCount": "{connected} von {total} verbunden",
   "interfaceUp": "Aktiv",
   "interfaceDown": "Inaktiv",
@@ -592,6 +591,7 @@
   "installUnknownManagerHint": "Dieser Router hat keinen Paketmanager gemeldet. Installieren Sie über die Software-Seite von LuCI oder per SSH, starten Sie dann rpcd neu und prüfen Sie erneut.",
   "installPermissionHint": "Dieses Konto darf den Paketmanager nicht ausführen. Kopieren Sie den Befehl und führen Sie ihn per SSH oder in LuCI aus.",
   "installFailedHint": "Der Paketmanager hat die Installation nicht abgeschlossen. Versuchen Sie es erneut oder kopieren Sie den Befehl und führen Sie ihn per SSH aus.",
+  "installUncertain": "Die Installation hat vor der Antwort des Routers das Zeitlimit überschritten. Prüfen Sie, ob sie abgeschlossen wurde, und prüfen Sie dann erneut.",
   "technicalDetails": "Technische Details",
   "checkAgain": "Erneut prüfen"
 }

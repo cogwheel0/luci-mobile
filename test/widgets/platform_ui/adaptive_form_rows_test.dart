@@ -1229,4 +1229,49 @@ void main() {
       semantics.dispose();
     });
   });
+
+  group('value row trailing alignment', () {
+    testWidgets('iOS: short label leaves the end-aligned value at the '
+        'trailing edge', (tester) async {
+      PlatformUiCapabilities.debugPlatformOverride = TargetPlatform.iOS;
+      PlatformUiCapabilities.debugIOSMajorVersionOverride = 25;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 300,
+                child: AdaptiveFormValueRow(label: 'A' * 4, value: 'Value'),
+              ),
+            ),
+          ),
+        ),
+      );
+      final value = tester.getRect(find.text('Value'));
+      final row = tester.getRect(find.byType(AdaptiveFormValueRow));
+      // iOS pads the row 16 on each side; the value still reaches the
+      // inner trailing edge, not the half-row split.
+      expect(value.right, closeTo(row.right - 16, 0.5));
+    });
+
+    testWidgets('Android: short label leaves the end-aligned value at the '
+        'trailing edge', (tester) async {
+      PlatformUiCapabilities.debugPlatformOverride = TargetPlatform.android;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 300,
+                child: AdaptiveFormValueRow(label: 'A' * 4, value: 'Value'),
+              ),
+            ),
+          ),
+        ),
+      );
+      final value = tester.getRect(find.text('Value'));
+      final row = tester.getRect(find.byType(AdaptiveFormValueRow));
+      expect(value.right, closeTo(row.right, 0.5));
+    });
+  });
 }

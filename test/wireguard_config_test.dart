@@ -340,7 +340,9 @@ void main() {
       expect(ghost.endpoint, isNull);
       expect(ghost.allowedIps, isEmpty);
       expect(ghost.lastHandshake, 0);
-      expect(ghost.persistentKeepalive, isNull);
+      // An explicit live `off` normalizes to 0 (not null) so the UI can show
+      // Off instead of falling back to the configured keepalive.
+      expect(ghost.persistentKeepalive, 0);
 
       final wg1 = live['wg1']!;
       expect(wg1.peers, isEmpty);
@@ -556,6 +558,77 @@ void main() {
         looksLikeWireGuardKey('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='),
         isTrue,
       );
+    });
+  });
+
+  group('keepalive normalization', () {
+    test('explicit live off (0) overrides a configured keepalive', () {
+      final peer = WireGuardPeerStatus(
+        publicKey: _peerPublic,
+        persistentKeepalive: 25,
+        live: const WireGuardLivePeer(
+          publicKey: _peerPublic,
+          persistentKeepalive: 0,
+        ),
+      );
+      expect(peer.effectivePersistentKeepalive, 0);
+    });
+
+    test('missing live keepalive falls back to configured', () {
+      final peer = WireGuardPeerStatus(
+        publicKey: _peerPublic,
+        persistentKeepalive: 25,
+        live: const WireGuardLivePeer(publicKey: _peerPublic),
+      );
+      expect(peer.effectivePersistentKeepalive, 25);
+    });
+
+    test('invalid live keepalive parses as null, off as 0', () {
+      final live = RealApiService.parseWireGuardInstances({
+        'wg0': {
+          'peers': [
+            {'public_key': 'p', 'persistent_keepalive': 'bogus'},
+            {'public_key': 'q', 'persistent_keepalive': 'off'},
+            {'public_key': 'r', 'persistent_keepalive': '25'},
+          ],
+        },
+      });
+      expect(live['wg0']!.peers[0].persistentKeepalive, isNull);
+      expect(live['wg0']!.peers[1].persistentKeepalive, 0);
+      expect(live['wg0']!.peers[2].persistentKeepalive, 25);
+    });
+  });
+
+  group('handshake freshness', () {
+    test('recent handshake is connected, expired is not, epoch 0 never', () {
+      final t = WireGuardConfig.parse({
+        'wg0': {'.type': 'interface', '.name': 'wg0', 'proto': 'wireguard'},
+        'p': {'.type': 'wireguard_wg0', 'public_key': _peerPublic},
+      }).tunnels.single;
+      const now = 1767000000;
+      WireGuardPeerStatus withHandshake(int epoch) => t.peers.single.copyWith(
+        live: WireGuardLivePeer(publicKey: _peerPublic, lastHandshake: epoch),
+      );
+
+      // 30 seconds ago: connected.
+      expect(withHandshake(now - 30).isConnectedAt(now), isTrue);
+      // exactly at the window edge: still connected.
+      expect(
+        withHandshake(now - wireGuardHandshakeFreshness.inSeconds)
+            .isConnectedAt(now),
+        isTrue,
+      );
+      // one second past the window: disconnected.
+      expect(
+        withHandshake(now - wireGuardHandshakeFreshness.inSeconds - 1)
+            .isConnectedAt(now),
+        isFalse,
+      );
+      // days ago: disconnected.
+      expect(withHandshake(now - 3 * 86400).isConnectedAt(now), isFalse);
+      // never (epoch 0 / no live peer): disconnected.
+      expect(withHandshake(0).isConnectedAt(now), isFalse);
+      expect(t.peers.single.isConnectedAt(now), isFalse);
     });
   });
 }

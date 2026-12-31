@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
 import 'package:luci_mobile/models/router_capabilities.dart';
@@ -174,6 +175,12 @@ enum PackageInstallOutcomeKind {
   /// The package manager ran and failed; [PackageInstallResult.message]
   /// carries its stderr/output.
   failed,
+
+  /// The install did not finish within the client's receive timeout (or the
+  /// connection dropped mid-call). The router-side operation may still be
+  /// running, so the outcome is unknown: re-probe capabilities before
+  /// offering another install rather than claiming a failure.
+  uncertain,
 }
 
 /// The result of [PackageInstallService.install].
@@ -186,6 +193,7 @@ class PackageInstallResult {
     this.stdout,
     this.stderr,
     this.exitCode,
+    this.managerKnown = true,
   });
 
   final PackageInstallOutcomeKind kind;
@@ -200,6 +208,11 @@ class PackageInstallResult {
   final String? stdout;
   final String? stderr;
   final int? exitCode;
+
+  /// False when the router's package manager was not identified (the generic
+  /// helper hint is the fallback). True when [command] names the manager
+  /// (`apk add` / `opkg install`).
+  final bool managerKnown;
 
   bool get succeeded =>
       kind == PackageInstallOutcomeKind.installed ||
@@ -287,17 +300,29 @@ class PackageInstallService {
   ///
   /// Best-effort: stock ACLs grant `file.exec` for the package-manager
   /// helper. The caller should still let the user try when the ACL is unknown.
-  static bool likelyAllowed({required Map<String, Set<String>>? acl}) {
+  ///
+  /// Uses the same fnmatch-style glob matching as
+  /// [RouterCapabilities.allows], so a full-access `{'*': {'*'}}` grant or a
+  /// wildcard object covering `file.exec` counts, not only a literal `'file'`
+  /// entry. [unprobedFunctions] are `object.function` pairs the fallback ACL
+  /// probe could not answer for; an unprobed `file.exec` is treated as allowed
+  /// rather than denied.
+  static bool likelyAllowed({
+    required Map<String, Set<String>>? acl,
+    Set<String> unprobedFunctions = const {},
+  }) {
     // If the router would not report its ACL, do not block the attempt:
     // the actual call will surface a permission error and the service maps
     // it to a manual-install hint.
     if (acl == null) return true;
-    // `file` exec is matched by command path in rpcd; the session list we
-    // receive only gives function names (`file`: {'*'} for root), so an
-    // explicit `*` or `exec` grant is the only positive signal.
-    final file = acl['file'];
-    if (file == null) return false;
-    return file.contains('*') || file.contains('exec');
+    if (unprobedFunctions.contains('file.exec')) return true;
+    bool matches(String pattern, String value) =>
+        RouterCapabilities.aclPatternMatches(pattern, value);
+    for (final entry in acl.entries) {
+      if (!matches(entry.key, 'file')) continue;
+      if (entry.value.any((fn) => matches(fn, 'exec'))) return true;
+    }
+    return false;
   }
 
   /// The display command/hint for [package].
@@ -323,6 +348,12 @@ class PackageInstallService {
     return '$packageManagerCallPath install $package';
   }
 
+  /// How long an install (and its package-list refresh) may take before the
+  /// client gives up. The default 15s receive timeout is far too short for
+  /// `apk`/`opkg` on a slow router; on a timeout the outcome is reported as
+  /// [PackageInstallOutcomeKind.uncertain], never as a definite failure.
+  static const Duration installReceiveTimeout = Duration(seconds: 120);
+
   /// Runs the install for [package].
   ///
   /// [manager] comes from [managerFromFeatures]; when null (features loading,
@@ -335,7 +366,9 @@ class PackageInstallService {
   /// touching the router (the caller's Install button is already hidden in
   /// that case; direct service callers get the same answer instead of an RPC
   /// round-trip). An unknown (null) ACL still lets the call through, matching
-  /// the UI policy.
+  /// the UI policy. [unprobedFunctions] are `object.function` pairs the
+  /// fallback ACL probe could not answer for; an unprobed `file.exec` is
+  /// treated as allowed rather than denied.
   ///
   /// Never throws for router-side failures: permission, missing exec and
   /// non-zero exits all come back as a [PackageInstallResult] the UI can act
@@ -345,7 +378,9 @@ class PackageInstallService {
     String package, {
     PackageManager? manager,
     Map<String, Set<String>>? ubusAcl,
+    Set<String> unprobedFunctions = const {},
     String? binaryPath,
+    Duration receiveTimeout = installReceiveTimeout,
   }) async {
     if (manager == null) {
       final hint = PackageInstallCommand.forUnknownManager(
@@ -355,6 +390,7 @@ class PackageInstallService {
       return PackageInstallResult(
         kind: PackageInstallOutcomeKind.unsupported,
         command: hint,
+        managerKnown: false,
         message:
             'Package manager is unknown; run ${hint.display} on the router '
             'or install from LuCI, then restart rpcd.',
@@ -365,7 +401,7 @@ class PackageInstallService {
       manager: manager,
       binaryPath: binaryPath,
     );
-    if (!likelyAllowed(acl: ubusAcl)) {
+    if (!likelyAllowed(acl: ubusAcl, unprobedFunctions: unprobedFunctions)) {
       return PackageInstallResult(
         kind: PackageInstallOutcomeKind.needsManualInstall,
         command: command,
@@ -373,64 +409,207 @@ class PackageInstallService {
       );
     }
 
+    // The OpenWrt 24.10/25.12 `package-manager-call` helper dispatches
+    // `install` and `update` separately and does not refresh package lists
+    // on its own: on an opkg router with empty lists, `install` fails even
+    // when the package exists in the feeds. Update first; if that fails,
+    // report it and stop rather than trying to install from stale/empty
+    // lists.
+    final updateDisplay = PackageInstallCommand(
+      command: command.command,
+      args: const ['update'],
+      display: '${manager.commandFor(package).split(' ').first} update',
+    );
+    final updateFailure = await _runHelper(
+      session,
+      command: command.command,
+      displayCommand: updateDisplay,
+      params: const ['update'],
+      timeout: receiveTimeout,
+      isUpdate: true,
+      managerKnown: true,
+    );
+    // A permission denial on `update` only (an ACL that grants `install` but
+    // not `update`) should not block a best-effort install; the install call
+    // then reports the denial itself. Any other update failure stops here.
+    if (updateFailure != null &&
+        updateFailure.kind != PackageInstallOutcomeKind.needsManualInstall) {
+      return updateFailure;
+    }
+
+    final installResult = await _runHelper(
+      session,
+      command: command.command,
+      displayCommand: command,
+      params: command.args,
+      timeout: receiveTimeout,
+      isUpdate: false,
+      managerKnown: true,
+    );
+    return installResult!;
+  }
+
+  /// Runs one `package-manager-call` invocation and classifies the result.
+  ///
+  /// Returns null for a successful `update` (which produces no install
+  /// result), else a [PackageInstallResult]. A receive timeout or dropped
+  /// connection mid-call is [PackageInstallOutcomeKind.uncertain]: the
+  /// router may still be running the command.
+  Future<PackageInstallResult?> _runHelper(
+    RouterSession session, {
+    required String command,
+    required PackageInstallCommand displayCommand,
+    required List<String> params,
+    required Duration timeout,
+    required bool isUpdate,
+    required bool managerKnown,
+  }) async {
+    final display = displayCommand;
     dynamic result;
     try {
       result = await _api.systemExec(
         session.ipAddress,
         session.sysauth,
         session.useHttps,
-        command: command.command,
-        params: command.args,
+        command: command,
+        params: params,
+        receiveTimeout: timeout,
       );
     } on RpcException catch (e) {
-      return _fromRpcException(command, e);
+      return _fromRpcException(display, e, managerKnown: managerKnown);
     } catch (e) {
       final info = describeApiError(e);
       switch (info.kind) {
         case ApiErrorKind.noPermission:
           return PackageInstallResult(
             kind: PackageInstallOutcomeKind.needsManualInstall,
-            command: command,
+            command: display,
+            managerKnown: managerKnown,
             message: info.detail,
           );
         case ApiErrorKind.missingPackage:
           // `file.exec` itself is unavailable: exec is not installed.
           return PackageInstallResult(
             kind: PackageInstallOutcomeKind.unsupported,
-            command: command,
+            command: display,
+            managerKnown: managerKnown,
             message: info.detail,
           );
         case ApiErrorKind.rpcFailed:
         case ApiErrorKind.other:
+          if (_isTimeoutError(e)) {
+            return PackageInstallResult(
+              kind: PackageInstallOutcomeKind.uncertain,
+              command: display,
+              managerKnown: managerKnown,
+              message: info.detail ?? userFacingApiError(e),
+            );
+          }
           // `systemExec` throws an Exception for a non-zero exit carrying
           // stderr; parse that rather than reporting a transport failure.
           final text = _extractFailureText(e);
           if (text != null) {
-            return _fromOutput(
-              command,
-              // `systemExec` only throws this for a non-zero exit.
+            final classified = _fromOutput(
+              display,
               exitCode: 1,
               stdout: null,
               stderr: text,
+              managerKnown: managerKnown,
             );
+            if (isUpdate) {
+              // "already up to date" / "already the newest version" means
+              // the lists are current: a successful update.
+              if (classified.kind ==
+                  PackageInstallOutcomeKind.alreadyInstalled) {
+                return null;
+              }
+              return _updateFailed(
+                display,
+                exitCode: 1,
+                stderr: text,
+                managerKnown: managerKnown,
+              );
+            }
+            return classified;
           }
           return PackageInstallResult(
             kind: PackageInstallOutcomeKind.failed,
-            command: command,
+            command: display,
+            managerKnown: managerKnown,
             message: info.detail ?? userFacingApiError(e),
           );
         case ApiErrorKind.sessionRejected:
         case ApiErrorKind.httpStatus:
         case ApiErrorKind.unreachable:
+          if (_isTimeoutError(e)) {
+            return PackageInstallResult(
+              kind: PackageInstallOutcomeKind.uncertain,
+              command: display,
+              managerKnown: managerKnown,
+              message: userFacingApiError(e),
+            );
+          }
           return PackageInstallResult(
             kind: PackageInstallOutcomeKind.failed,
-            command: command,
+            command: display,
+            managerKnown: managerKnown,
             message: userFacingApiError(e),
           );
       }
     }
 
-    return _parseExecEnvelope(command, result);
+    final parsed = _parseExecEnvelope(
+      display,
+      result,
+      managerKnown: managerKnown,
+    );
+    if (isUpdate) {
+      if (parsed.kind == PackageInstallOutcomeKind.installed ||
+          parsed.kind == PackageInstallOutcomeKind.alreadyInstalled) {
+        return null;
+      }
+      if (parsed.kind == PackageInstallOutcomeKind.uncertain) return parsed;
+      return _updateFailed(
+        display,
+        exitCode: parsed.exitCode,
+        message: parsed.message,
+        stdout: parsed.stdout,
+        stderr: parsed.stderr,
+        managerKnown: managerKnown,
+      );
+    }
+    return parsed;
+  }
+
+  static bool _isTimeoutError(Object error) {
+    if (error is RpcException) return error.status == 7;
+    if (error is DioException) {
+      return error.type == DioExceptionType.receiveTimeout ||
+          error.type == DioExceptionType.connectionTimeout ||
+          error.type == DioExceptionType.sendTimeout;
+    }
+    final text = error.toString().toLowerCase();
+    return text.contains('timed out') || text.contains('timeout');
+  }
+
+  PackageInstallResult _updateFailed(
+    PackageInstallCommand display, {
+    int? exitCode,
+    String? message,
+    String? stdout,
+    String? stderr,
+    required bool managerKnown,
+  }) {
+    return PackageInstallResult(
+      kind: PackageInstallOutcomeKind.failed,
+      command: display,
+      managerKnown: managerKnown,
+      exitCode: exitCode,
+      stdout: stdout,
+      stderr: stderr,
+      message:
+          message ?? _cleanOutput(stderr) ?? 'Could not update package lists.',
+    );
   }
 
   /// Validates the structured `file.exec` envelope:
@@ -443,8 +622,9 @@ class PackageInstallService {
   /// `failed`, never silently "installed".
   PackageInstallResult _parseExecEnvelope(
     PackageInstallCommand command,
-    dynamic result,
-  ) {
+    dynamic result, {
+    bool managerKnown = true,
+  }) {
     final data = result is List && result.length > 1 ? result[1] : null;
 
     if (data is Map && data['code'] is num) {
@@ -465,6 +645,7 @@ class PackageInstallService {
         exitCode: effectiveCode,
         stdout: effectiveStdout,
         stderr: effectiveStderr,
+        managerKnown: managerKnown,
       );
     }
 
@@ -476,11 +657,17 @@ class PackageInstallService {
       return PackageInstallResult(
         kind: PackageInstallOutcomeKind.installed,
         command: command,
+        managerKnown: managerKnown,
         exitCode: 0,
       );
     }
     if (data is String) {
-      final classified = _fromOutput(command, exitCode: 1, stdout: data);
+      final classified = _fromOutput(
+        command,
+        exitCode: 1,
+        stdout: data,
+        managerKnown: managerKnown,
+      );
       if (classified.kind == PackageInstallOutcomeKind.alreadyInstalled) {
         return classified;
       }
@@ -488,6 +675,7 @@ class PackageInstallService {
     return PackageInstallResult(
       kind: PackageInstallOutcomeKind.failed,
       command: command,
+      managerKnown: managerKnown,
       message: 'Unexpected package manager response: $result',
     );
   }
@@ -520,6 +708,7 @@ class PackageInstallService {
     int? exitCode,
     String? stdout,
     String? stderr,
+    bool managerKnown = true,
   }) {
     final combined = '${stdout ?? ''}\n${stderr ?? ''}'.toLowerCase();
     final already =
@@ -530,6 +719,7 @@ class PackageInstallService {
       return PackageInstallResult(
         kind: PackageInstallOutcomeKind.alreadyInstalled,
         command: command,
+        managerKnown: managerKnown,
         stdout: stdout,
         stderr: stderr,
         exitCode: exitCode,
@@ -540,6 +730,7 @@ class PackageInstallService {
       return PackageInstallResult(
         kind: PackageInstallOutcomeKind.installed,
         command: command,
+        managerKnown: managerKnown,
         stdout: stdout,
         stderr: stderr,
         exitCode: exitCode,
@@ -548,6 +739,7 @@ class PackageInstallService {
     return PackageInstallResult(
       kind: PackageInstallOutcomeKind.failed,
       command: command,
+      managerKnown: managerKnown,
       stdout: stdout,
       stderr: stderr,
       exitCode: exitCode,
@@ -557,12 +749,14 @@ class PackageInstallService {
 
   PackageInstallResult _fromRpcException(
     PackageInstallCommand command,
-    RpcException e,
-  ) {
+    RpcException e, {
+    bool managerKnown = true,
+  }) {
     if (e.isAccessDenied) {
       return PackageInstallResult(
         kind: PackageInstallOutcomeKind.needsManualInstall,
         command: command,
+        managerKnown: managerKnown,
         message: 'This account is not allowed to run the package manager.',
       );
     }
@@ -572,12 +766,14 @@ class PackageInstallService {
       return PackageInstallResult(
         kind: PackageInstallOutcomeKind.unsupported,
         command: command,
+        managerKnown: managerKnown,
         message: e.detail,
       );
     }
     return PackageInstallResult(
       kind: PackageInstallOutcomeKind.failed,
       command: command,
+      managerKnown: managerKnown,
       message: e.toString(),
     );
   }

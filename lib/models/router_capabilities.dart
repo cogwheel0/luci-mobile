@@ -209,6 +209,11 @@ class RouterCapabilities {
     return false;
   }
 
+  /// Public alias of [globMatches] for other layers (the package-install
+  /// ACL check) that apply the same `fnmatch` rules as [allows].
+  static bool aclPatternMatches(String pattern, String value) =>
+      globMatches(pattern, value);
+
   /// `fnmatch`-style matching: `*` for any run, `?` for one character.
   ///
   /// Called for every ACL entry on every feature check, which happens on

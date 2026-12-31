@@ -560,8 +560,7 @@
   "addresses": "Adresses",
   "mtu": "MTU",
   "peers": "Pairs",
-  "peerCountOne": "1 pair",
-  "peerCountMany": "{count} pairs",
+  "peerCount": "{count, plural, one{1 pair} other{{count} pairs}}",
   "connectedPeersCount": "{connected} sur {total} connectés",
   "interfaceUp": "Actif",
   "interfaceDown": "Inactif",
@@ -592,6 +591,7 @@
   "installUnknownManagerHint": "Ce routeur n’a pas indiqué de gestionnaire de paquets. Installez depuis la page Logiciels de LuCI ou via SSH, redémarrez rpcd puis vérifiez à nouveau.",
   "installPermissionHint": "Ce compte n’est pas autorisé à exécuter le gestionnaire de paquets. Copiez la commande et exécutez-la via SSH ou dans LuCI.",
   "installFailedHint": "Le gestionnaire de paquets n’a pas terminé l’installation. Réessayez, ou copiez la commande et exécutez-la via SSH.",
+  "installUncertain": "L’installation a expiré avant la réponse du routeur. Vérifiez si elle s’est terminée, puis vérifiez à nouveau.",
   "technicalDetails": "Détails techniques",
   "checkAgain": "Vérifier à nouveau"
 }

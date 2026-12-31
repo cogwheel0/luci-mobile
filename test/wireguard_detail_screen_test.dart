@@ -6,7 +6,9 @@ import 'package:luci_mobile/models/wireguard_config.dart';
 import 'package:luci_mobile/screens/wireguard_tunnel_screen.dart';
 import 'package:luci_mobile/state/feature_providers.dart';
 import 'package:luci_mobile/state/wireguard_notifier.dart';
+import 'package:luci_mobile/state/wireguard_ui.dart';
 import 'package:luci_mobile/widgets/platform_ui/platform_ui.dart';
+import 'package:luci_mobile/widgets/wireguard_widgets.dart';
 import 'package:material_ui/material_ui.dart';
 
 const _serverKey = 'SERVERPUBLICKEY00000000000000000000000000=';
@@ -88,6 +90,9 @@ Future<void> _pumpDetail(
           (ref) async => WireGuardConfig(tunnels: tunnels ?? [_tunnel]),
         ),
         wireguardLiveProvider.overrideWith((ref) async => live),
+        // Pin the clock just after the fixture handshake so the peer is
+        // recent enough to count as connected.
+        wireGuardNowSecondsProvider.overrideWithValue(() => 1700000060),
       ],
       child: MaterialApp(home: WireGuardTunnelScreen(tunnelName: tunnelName)),
     ),
@@ -186,6 +191,22 @@ void main() {
     // Live-only values read unavailable, config values remain.
     expect(find.text('Unavailable'), findsWidgets);
     expect(find.textContaining('198.51.100.2:51820'), findsOneWidget);
+    // Peer status is unknown after a failed live read, not "Disconnected";
+    // the disabled peer keeps its configured "Disabled" status.
+    expect(find.text('Disconnected'), findsNothing);
+    expect(find.text('Disabled'), findsWidgets);
+    // The enabled Phone peer's status row reads Unavailable.
+    final rows = tester.widgetList<WireGuardCopyRow>(
+      find.byType(WireGuardCopyRow),
+    );
+    final statusRows = [
+      for (final row in rows)
+        if (row.label == 'Status') row.value,
+    ];
+    // Server status, then Phone (enabled) and Laptop (disabled) peers.
+    expect(statusRows, ['Unavailable', 'Unavailable', 'Disabled']);
+    // Live-only values (handshake, traffic) are also Unavailable.
+    expect(find.text('Unavailable'), findsWidgets);
   });
 
   testWidgets('read-only login shows the read-only banner', (tester) async {
@@ -204,6 +225,9 @@ void main() {
   testWidgets('unknown tunnel shows a not-found message', (tester) async {
     PlatformUiCapabilities.debugPlatformOverride = TargetPlatform.android;
     await _pumpDetail(tester, live: _liveOk, tunnelName: 'wg9');
-    expect(find.textContaining('wg9'), findsWidgets);
+    expect(find.text('Tunnel wg9 was not found.'), findsOneWidget);
+    // The tunnel's server details are not shown.
+    expect(find.text('Server'), findsNothing);
+    expect(find.textContaining(_serverKey), findsNothing);
   });
 }

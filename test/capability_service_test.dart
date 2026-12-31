@@ -6,6 +6,7 @@ import 'package:luci_mobile/models/wireguard_config.dart';
 import 'package:luci_mobile/services/api_service.dart';
 import 'package:luci_mobile/services/capability_service.dart';
 import 'package:luci_mobile/services/mock_api_service.dart';
+import 'package:luci_mobile/services/package_install_service.dart';
 import 'package:luci_mobile/state/router_session.dart';
 
 const _session = RouterSession(
@@ -446,6 +447,27 @@ void main() {
         expect(api.calls, contains('access uci.changes'));
         expect(api.calls, contains('access uci.apply'));
         expect(api.calls, contains('access uci.confirm'));
+      },
+    );
+
+    test(
+      'fallback probes include file.exec so install permission is measured',
+      () async {
+        final api = _ProbeApi()
+          ..acl = null
+          ..accessGrants = const {'uci.get', 'file.exec'};
+
+        final caps = await build(api).probe(_session);
+
+        expect(api.calls, contains('access file.exec'));
+        expect(caps.allows('file', 'exec'), isTrue);
+        expect(
+          PackageInstallService.likelyAllowed(
+            acl: caps.ubusAcl,
+            unprobedFunctions: caps.unprobedFunctions,
+          ),
+          isTrue,
+        );
       },
     );
 

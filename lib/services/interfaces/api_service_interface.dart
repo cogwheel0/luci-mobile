@@ -108,6 +108,7 @@ abstract class IApiService {
     required String command,
     List<String> params = const [],
     BuildContext? context,
+    Duration? receiveTimeout,
   });
 
   /// Scans for nearby wireless networks using a given radio device (e.g., wlan0).

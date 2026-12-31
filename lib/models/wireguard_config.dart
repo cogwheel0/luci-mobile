@@ -25,6 +25,11 @@ import 'package:luci_mobile/utils/uci_values.dart';
 /// Default listen port when none is configured (`wg` uses 51820).
 const int wireGuardDefaultListenPort = 51820;
 
+/// How long after a handshake a peer still counts as connected. Mirrors
+/// WireGuard's `REKEY_AFTER_TIME` (3 minutes): a peer that has not completed
+/// a handshake within this window is treated as disconnected.
+const Duration wireGuardHandshakeFreshness = Duration(minutes: 3);
+
 /// Package that ships the `luci.wireguard` rpcd object.
 const String wireGuardLuCiPackage = 'luci-proto-wireguard';
 
@@ -268,19 +273,34 @@ class WireGuardPeerStatus {
   /// accepted, null when there is no live data.
   int? get lastHandshake => live?.lastHandshake;
 
-  /// True when the kernel has seen a handshake from this peer.
+  /// True when the kernel has seen a handshake from this peer at all
+  /// (positive epoch). Does not consider how old it is; see [isConnectedAt].
   bool get hasHandshake {
     final h = lastHandshake;
     return h != null && h > 0;
   }
 
+  /// True when the peer completed a handshake within
+  /// [wireGuardHandshakeFreshness] before [now] (epoch seconds). An epoch of
+  /// 0 (never) or an older handshake is not connected; a clock that lags
+  /// the router (handshake in the future) is treated as recent.
+  bool isConnectedAt(int nowSeconds) {
+    final h = lastHandshake;
+    if (h == null || h <= 0) return false;
+    final age = nowSeconds - h;
+    return age <= wireGuardHandshakeFreshness.inSeconds;
+  }
+
   int? get transferRx => live?.transferRx;
   int? get transferTx => live?.transferTx;
 
-  /// Keepalive to show: the live value when present, else the configured one.
+  /// Keepalive to show: the live value when reported (including an explicit
+  /// `0` for `off`), else the configured one.
   int? get effectivePersistentKeepalive {
-    final liveKeepalive = live?.persistentKeepalive;
-    if (liveKeepalive != null) return liveKeepalive;
+    final livePeer = live;
+    if (livePeer != null && livePeer.persistentKeepalive != null) {
+      return livePeer.persistentKeepalive;
+    }
     return persistentKeepalive;
   }
 
@@ -354,7 +374,8 @@ class WireGuardLivePeer {
   final int? transferRx;
   final int? transferTx;
 
-  /// Seconds; null for `off` or an unparseable value.
+  /// Seconds; 0 for an explicit `off`, null when the kernel did not report
+  /// a value (or it was unparseable).
   final int? persistentKeepalive;
 
   @override

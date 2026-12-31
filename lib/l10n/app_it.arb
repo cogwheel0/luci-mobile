@@ -560,8 +560,7 @@
   "addresses": "Indirizzi",
   "mtu": "MTU",
   "peers": "Peer",
-  "peerCountOne": "1 peer",
-  "peerCountMany": "{count} peer",
+  "peerCount": "{count, plural, one{1 peer} other{{count} peer}}",
   "connectedPeersCount": "{connected} di {total} connessi",
   "interfaceUp": "Attivo",
   "interfaceDown": "Inattivo",
@@ -592,6 +591,7 @@
   "installUnknownManagerHint": "Questo router non ha segnalato un gestore di pacchetti. Installa dalla pagina Software di LuCI o via SSH, quindi riavvia rpcd e controlla di nuovo.",
   "installPermissionHint": "Questo account non può eseguire il gestore di pacchetti. Copia il comando ed eseguilo via SSH o in LuCI.",
   "installFailedHint": "Il gestore di pacchetti non ha completato l’installazione. Riprova, oppure copia il comando ed eseguilo via SSH.",
+  "installUncertain": "L’installazione è scaduta prima della risposta del router. Controlla se è terminata, poi controlla di nuovo.",
   "technicalDetails": "Dettagli tecnici",
   "checkAgain": "Controlla di nuovo"
 }

@@ -560,8 +560,7 @@
   "addresses": "Adressen",
   "mtu": "MTU",
   "peers": "Peers",
-  "peerCountOne": "1 peer",
-  "peerCountMany": "{count} peers",
+  "peerCount": "{count, plural, one{1 peer} other{{count} peers}}",
   "connectedPeersCount": "{connected} van {total} verbonden",
   "interfaceUp": "Actief",
   "interfaceDown": "Inactief",
@@ -592,6 +591,7 @@
   "installUnknownManagerHint": "Deze router heeft geen pakketbeheerder gemeld. Installeer via de Softwarepagina van LuCI of via SSH, herstart rpcd en controleer opnieuw.",
   "installPermissionHint": "Dit account mag de pakketbeheerder niet uitvoeren. Kopieer de opdracht en voer deze uit via SSH of in LuCI.",
   "installFailedHint": "De pakketbeheerder heeft de installatie niet voltooid. Probeer het opnieuw, of kopieer de opdracht en voer deze uit via SSH.",
+  "installUncertain": "De installatie is verlopen voordat de router antwoordde. Controleer of deze is voltooid en controleer opnieuw.",
   "technicalDetails": "Technische details",
   "checkAgain": "Opnieuw controleren"
 }

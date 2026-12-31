@@ -77,7 +77,9 @@ void main() {
         expect(wg0.listenPort, 51820);
         expect(wg0.peers.single.name, 'client1 full-tunnel');
         expect(wg0.peers.single.lastHandshake, 1766937600);
-        expect(wg0.peers.single.persistentKeepalive, isNull); // "off"
+        // An explicit live "off" normalizes to 0 (Off), not null, so it does
+        // not fall back to the configured keepalive.
+        expect(wg0.peers.single.persistentKeepalive, 0);
         expect(wg0.peers.single.transferRx, 4096);
         expect(wg0.peers.single.transferTx, 8192);
 

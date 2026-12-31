@@ -560,8 +560,7 @@
   "addresses": "アドレス",
   "mtu": "MTU",
   "peers": "ピア",
-  "peerCountOne": "ピア 1 件",
-  "peerCountMany": "ピア {count} 件",
+  "peerCount": "ピア {count} 件",
   "connectedPeersCount": "{connected}/{total} 接続済み",
   "interfaceUp": "稼働中",
   "interfaceDown": "停止中",
@@ -592,6 +591,7 @@
   "installUnknownManagerHint": "このルーターはパッケージマネージャーを報告しませんでした。LuCI のソフトウェアページまたは SSH でインストールし、rpcd を再起動してから再確認してください。",
   "installPermissionHint": "このアカウントではパッケージマネージャーを実行できません。コマンドをコピーし、SSH または LuCI で実行してください。",
   "installFailedHint": "パッケージマネージャーがインストールを完了できませんでした。再試行するか、コマンドをコピーして SSH で実行してください。",
+  "installUncertain": "ルーターから応答がある前にインストールがタイムアウトしました。完了したか確認してから再確認してください。",
   "technicalDetails": "技術的な詳細",
   "checkAgain": "再確認"
 }

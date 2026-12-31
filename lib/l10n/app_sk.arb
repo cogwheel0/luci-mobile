@@ -560,8 +560,7 @@
   "addresses": "Adresy",
   "mtu": "MTU",
   "peers": "Protistrany",
-  "peerCountOne": "1 protistrana",
-  "peerCountMany": "{count} protistrán",
+  "peerCount": "{count, plural, one{1 protistrana} few{{count} protistrany} many{{count} protistrán} other{{count} protistrán}}",
   "connectedPeersCount": "Pripojených {connected} z {total}",
   "interfaceUp": "Aktívne",
   "interfaceDown": "Neaktívne",
@@ -592,6 +591,7 @@
   "installUnknownManagerHint": "Tento router nenahlásil správcu balíčkov. Nainštalujte zo stránky Softvér v LuCI alebo cez SSH, reštartujte rpcd a skontrolujte znova.",
   "installPermissionHint": "Tento účet nesmie spustiť správcu balíčkov. Skopírujte príkaz a spustite ho cez SSH alebo v LuCI.",
   "installFailedHint": "Správca balíčkov inštaláciu nedokončil. Skúste to znova alebo skopírujte príkaz a spustite ho cez SSH.",
+  "installUncertain": "Inštalácii vypršal časový limit pred odpoveďou routera. Skontrolujte, či sa dokončila, a potom skontrolujte znova.",
   "technicalDetails": "Technické podrobnosti",
   "checkAgain": "Skontrolovať znova"
 }

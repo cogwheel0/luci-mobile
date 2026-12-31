@@ -560,8 +560,7 @@
   "addresses": "Adresy",
   "mtu": "MTU",
   "peers": "Peery",
-  "peerCountOne": "1 peer",
-  "peerCountMany": "{count} peerów",
+  "peerCount": "{count, plural, one{1 peer} few{{count} peery} many{{count} peerów} other{{count} peera}}",
   "connectedPeersCount": "Połączono {connected} z {total}",
   "interfaceUp": "Włączony",
   "interfaceDown": "Wyłączony",
@@ -592,6 +591,7 @@
   "installUnknownManagerHint": "Ten router nie zgłosił menedżera pakietów. Zainstaluj na stronie Oprogramowanie w LuCI lub przez SSH, uruchom ponownie rpcd i sprawdź ponownie.",
   "installPermissionHint": "To konto nie może uruchomić menedżera pakietów. Skopiuj polecenie i uruchom je przez SSH lub w LuCI.",
   "installFailedHint": "Menedżer pakietów nie zakończył instalacji. Spróbuj ponownie lub skopiuj polecenie i uruchom je przez SSH.",
+  "installUncertain": "Instalacja przekroczyła limit czasu, zanim router odpowiedział. Sprawdź, czy się zakończyła, i sprawdź ponownie.",
   "technicalDetails": "Szczegóły techniczne",
   "checkAgain": "Sprawdź ponownie"
 }

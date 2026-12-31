@@ -945,9 +945,8 @@
   "addresses": "Addresses",
   "mtu": "MTU",
   "peers": "Peers",
-  "peerCountOne": "1 peer",
-  "peerCountMany": "{count} peers",
-  "@peerCountMany": {
+  "peerCount": "{count, plural, =1{1 peer} other{{count} peers}}",
+  "@peerCount": {
     "placeholders": {
       "count": {
         "type": "int"
@@ -1060,6 +1059,10 @@
   "installUnknownManagerHint": "This router did not report a package manager. Install from LuCI’s Software page or over SSH, then restart rpcd and check again.",
   "installPermissionHint": "This account is not allowed to run the package manager. Copy the command and run it over SSH or in LuCI.",
   "installFailedHint": "The package manager did not complete the installation. Try again, or copy the command and run it over SSH.",
+  "installUncertain": "The install timed out before the router replied. Check whether it finished, then check again.",
+  "@installUncertain": {
+    "description": "Shown when a package install call timed out; the router may still be installing, so do not claim failure or repeat immediately."
+  },
   "technicalDetails": "Technical details",
   "checkAgain": "Check again"
 }

@@ -6,6 +6,7 @@ import 'package:luci_mobile/models/router_capabilities.dart';
 import 'package:luci_mobile/screens/traffic_screen.dart';
 import 'package:luci_mobile/services/traffic_service.dart';
 import 'package:luci_mobile/state/feature_providers.dart';
+import 'package:luci_mobile/widgets/package_install_action.dart';
 import 'package:luci_mobile/widgets/platform_ui/platform_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -112,5 +113,26 @@ void main() {
     );
     expect(find.text('10.0.0.10'), findsOneWidget);
     expect(find.text('10.0.0.11'), findsNothing);
+  });
+
+  testWidgets('gated TrafficScreen carries the Install action', (tester) async {
+    PlatformUiCapabilities.debugPlatformOverride = TargetPlatform.android;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          trafficPeriodsProvider.overrideWith((ref) async => const <String>[]),
+          featureProvider(RouterFeature.trafficAccounting).overrideWithValue(
+            const FeatureAvailability.unavailable(
+              UnavailableReason.missingPackage,
+              requiredPackage: 'nlbwmon',
+            ),
+          ),
+        ],
+        child: const MaterialApp(home: TrafficScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(PackageInstallAction), findsOneWidget);
+    expect(find.text('Install'), findsOneWidget);
   });
 }

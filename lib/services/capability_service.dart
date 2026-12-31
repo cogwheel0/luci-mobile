@@ -75,6 +75,9 @@ class CapabilityService {
     'luci': ['getRealtimeStats'],
     'luci.wireguard': ['getWgInstances'],
     'rc': ['init'],
+    // In-app package install runs through `file.exec`; without this probe a
+    // fallback-built ACL would read the absent `file` entry as a denial.
+    'file': ['exec'],
   };
 
   Future<RouterCapabilities> probe(

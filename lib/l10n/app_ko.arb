@@ -560,8 +560,7 @@
   "addresses": "주소",
   "mtu": "MTU",
   "peers": "피어",
-  "peerCountOne": "피어 1개",
-  "peerCountMany": "피어 {count}개",
+  "peerCount": "피어 {count}개",
   "connectedPeersCount": "{total}개 중 {connected}개 연결됨",
   "interfaceUp": "작동 중",
   "interfaceDown": "중지됨",
@@ -592,6 +591,7 @@
   "installUnknownManagerHint": "이 라우터는 패키지 관리자를 보고하지 않았습니다. LuCI의 소프트웨어 페이지 또는 SSH로 설치한 후 rpcd를 재시작하고 다시 확인하세요.",
   "installPermissionHint": "이 계정은 패키지 관리자를 실행할 수 없습니다. 명령을 복사하여 SSH 또는 LuCI에서 실행하세요.",
   "installFailedHint": "패키지 관리자가 설치를 완료하지 않았습니다. 다시 시도하거나 명령을 복사하여 SSH에서 실행하세요.",
+  "installUncertain": "라우터가 응답하기 전에 설치 시간이 초과되었습니다. 완료되었는지 확인한 후 다시 확인하세요.",
   "technicalDetails": "기술 세부 정보",
   "checkAgain": "다시 확인"
 }

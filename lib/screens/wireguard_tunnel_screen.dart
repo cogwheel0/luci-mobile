@@ -186,9 +186,7 @@ class _WireGuardTunnelScreenState extends ConsumerState<WireGuardTunnelScreen> {
               header: peer.displayName,
               fields: _peerFields(context, peer),
               trailing: WireGuardStatusPill(
-                label: peer.disabled
-                    ? l10n.disabled
-                    : (peer.connected ? l10n.connected : l10n.disconnected),
+                label: _peerStatusText(context, peer),
                 active: peer.connected && !peer.disabled,
               ),
             ),
@@ -230,14 +228,19 @@ class _WireGuardTunnelScreenState extends ConsumerState<WireGuardTunnelScreen> {
     ];
   }
 
+  static String _peerStatusText(BuildContext context, WireGuardPeerView peer) {
+    final l10n = context.l10n;
+    if (peer.disabled) return l10n.disabled;
+    if (!peer.statusKnown) return l10n.statusUnavailable;
+    return peer.connected ? l10n.connected : l10n.disconnected;
+  }
+
   List<_Field> _peerFields(BuildContext context, WireGuardPeerView peer) {
     final l10n = context.l10n;
     return [
       (
         label: l10n.statusLabel,
-        value: peer.disabled
-            ? l10n.disabled
-            : (peer.connected ? l10n.connected : l10n.disconnected),
+        value: _peerStatusText(context, peer),
         selectable: false,
       ),
       (label: l10n.publicKey, value: peer.publicKey, selectable: true),
@@ -254,7 +257,9 @@ class _WireGuardTunnelScreenState extends ConsumerState<WireGuardTunnelScreen> {
       ),
       (
         label: l10n.lastHandshake,
-        value: formatHandshake(context, peer.lastHandshake),
+        value: peer.statusKnown
+            ? formatHandshake(context, peer.lastHandshake)
+            : l10n.statusUnavailable,
         selectable: false,
       ),
       (

@@ -1317,11 +1317,15 @@ class RealApiService implements IApiService {
     return int.tryParse(value.toString().trim());
   }
 
+  /// Parses a live `persistent_keepalive`: `off` (and `0`) normalize to `0`
+  /// so an explicit off is distinguishable from a missing/unparseable value
+  /// (null), which falls back to the configured keepalive.
   static int? _parseKeepalive(Object? value) {
     if (value == null) return null;
     if (value is num) return value.toInt();
     final text = value.toString().trim().toLowerCase();
-    if (text.isEmpty || text == 'off') return null;
+    if (text.isEmpty) return null;
+    if (text == 'off') return 0;
     return int.tryParse(text);
   }
 
@@ -1384,6 +1388,7 @@ class RealApiService implements IApiService {
     required String command,
     List<String> params = const [],
     BuildContext? context,
+    Duration? receiveTimeout,
   }) async {
     final result = _requireRpcSuccess(
       await callWithContext(
@@ -1394,6 +1399,7 @@ class RealApiService implements IApiService {
         method: 'exec',
         params: {'command': command, 'params': params},
         context: context,
+        receiveTimeout: receiveTimeout,
       ),
       'file.exec',
     );

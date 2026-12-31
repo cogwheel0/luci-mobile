@@ -560,8 +560,7 @@
   "addresses": "地址",
   "mtu": "MTU",
   "peers": "对等端",
-  "peerCountOne": "1 个对等端",
-  "peerCountMany": "{count} 个对等端",
+  "peerCount": "{count} 个对等端",
   "connectedPeersCount": "{connected}/{total} 已连接",
   "interfaceUp": "已启动",
   "interfaceDown": "已停止",
@@ -592,6 +591,7 @@
   "installUnknownManagerHint": "此路由器未报告包管理器。请从 LuCI 的“软件”页面或通过 SSH 安装，然后重启 rpcd 并重新检查。",
   "installPermissionHint": "此账号无权运行包管理器。请复制命令并在 SSH 或 LuCI 中运行。",
   "installFailedHint": "包管理器未完成安装。请重试，或复制命令并通过 SSH 运行。",
+  "installUncertain": "安装超时，路由器尚未响应。请检查是否已完成，然后重新检查。",
   "technicalDetails": "技术详情",
   "checkAgain": "重新检查"
 }

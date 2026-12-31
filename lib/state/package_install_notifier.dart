@@ -56,12 +56,13 @@ class PackageInstallController {
     final target = session ?? _ref.read(sessionProvider);
     if (service == null || target == null) return null;
     final manager = _ref.read(packageManagerProvider);
-    final acl = _ref.read(capabilitiesProvider).value?.ubusAcl;
+    final caps = _ref.read(capabilitiesProvider).value;
     return service.install(
       target,
       package,
       manager: manager,
-      ubusAcl: acl,
+      ubusAcl: caps?.ubusAcl,
+      unprobedFunctions: caps?.unprobedFunctions ?? const {},
       binaryPath: binaryPath,
     );
   }
@@ -97,10 +98,14 @@ class PackageInstallController {
     if (result == null) {
       return const PackageInstallRefreshOutcome(result: null);
     }
-    if (!result.succeeded) {
+    final uncertain = result.kind == PackageInstallOutcomeKind.uncertain;
+    if (!result.succeeded && !uncertain) {
       return PackageInstallRefreshOutcome(result: result);
     }
 
+    // After a timeout the router-side operation may still be running, so
+    // re-probe capabilities before the UI offers another install or claims a
+    // failure.
     RouterCapabilities? caps;
     Object? refreshError;
     var refreshFailed = false;
@@ -113,7 +118,8 @@ class PackageInstallController {
       refreshError = e;
     }
 
-    final stillMissing = caps != null && packageStillMissing(caps, package);
+    final stillMissing =
+        caps != null && (uncertain || packageStillMissing(caps, package));
     return PackageInstallRefreshOutcome(
       result: result,
       capabilities: caps,
@@ -170,7 +176,10 @@ class PackageInstallController {
 bool canOfferInAppInstall(RouterCapabilities caps, String package) {
   final manager = PackageInstallService.managerFromFeatures(caps.features);
   if (manager == null) return false;
-  return PackageInstallService.likelyAllowed(acl: caps.ubusAcl);
+  return PackageInstallService.likelyAllowed(
+    acl: caps.ubusAcl,
+    unprobedFunctions: caps.unprobedFunctions,
+  );
 }
 
 /// The command hint to show for [package] on the active router.

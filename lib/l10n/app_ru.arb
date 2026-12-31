@@ -560,8 +560,7 @@
   "addresses": "Адреса",
   "mtu": "MTU",
   "peers": "Пиры",
-  "peerCountOne": "1 пир",
-  "peerCountMany": "{count} пиров",
+  "peerCount": "{count, plural, one{1 пир} few{{count} пира} many{{count} пиров} other{{count} пира}}",
   "connectedPeersCount": "Подключено {connected} из {total}",
   "interfaceUp": "Включён",
   "interfaceDown": "Выключен",
@@ -592,6 +591,7 @@
   "installUnknownManagerHint": "Роутер не сообщил менеджер пакетов. Установите на странице «Программное обеспечение» LuCI или по SSH, перезапустите rpcd и проверьте снова.",
   "installPermissionHint": "Эта учётная запись не может запускать менеджер пакетов. Скопируйте команду и выполните её по SSH или в LuCI.",
   "installFailedHint": "Менеджер пакетов не завершил установку. Повторите попытку или скопируйте команду и выполните её по SSH.",
+  "installUncertain": "Время ожидания установки истекло до ответа роутера. Проверьте, завершилась ли она, затем проверьте снова.",
   "technicalDetails": "Технические подробности",
   "checkAgain": "Проверить снова"
 }

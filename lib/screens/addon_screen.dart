@@ -7,6 +7,7 @@ import 'package:luci_mobile/design/luci_design_system.dart';
 import 'package:luci_mobile/l10n/addon_strings.dart';
 import 'package:luci_mobile/l10n/luci_localizations.dart';
 import 'package:luci_mobile/models/addon_spec.dart';
+import 'package:luci_mobile/models/router_capabilities.dart';
 import 'package:luci_mobile/models/uci_change.dart';
 import 'package:luci_mobile/services/addon_catalog.dart';
 import 'package:luci_mobile/services/addon_planner.dart';
@@ -17,6 +18,7 @@ import 'package:luci_mobile/widgets/luci_app_bar.dart';
 import 'package:luci_mobile/widgets/luci_apply_progress.dart';
 import 'package:luci_mobile/widgets/luci_feature_gate.dart';
 import 'package:luci_mobile/widgets/luci_loading_states.dart';
+import 'package:luci_mobile/widgets/package_install_action.dart';
 import 'package:luci_mobile/widgets/platform_ui/platform_ui.dart';
 
 /// Configures one add-on package.
@@ -95,6 +97,64 @@ class _AddonScreenState extends ConsumerState<AddonScreen> {
     }
   }
 
+  /// A message state that carries the inline Install action when the gate
+  /// says the add-on's package is missing, so the gated screen reached from
+  /// the add-ons hub is not a dead end.
+  Widget _gatedMessage(
+    BuildContext context,
+    WidgetRef ref, {
+    required FeatureAvailability gate,
+    required AddonSpec spec,
+    required String message,
+    String? action,
+    VoidCallback? onAction,
+  }) {
+    final package = gate.requiredPackage;
+    final showInstall =
+        !gate.available &&
+        gate.reason == UnavailableReason.missingPackage &&
+        package != null &&
+        package.isNotEmpty;
+    return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.all(LuciSpacing.xl),
+      children: [
+        Text(
+          message,
+          textAlign: TextAlign.center,
+          style: LuciTextStyles.cardSubtitle(context),
+        ),
+        if (showInstall) ...[
+          const SizedBox(height: LuciSpacing.md),
+          Center(
+            child: PackageInstallAction(
+              package: package,
+              onInstalled: () {
+                ref.invalidate(capabilitiesProvider);
+                ref.invalidate(addonProvider(spec));
+              },
+              onCheckAgain: () {
+                ref.invalidate(capabilitiesProvider);
+                ref.invalidate(addonProvider(spec));
+              },
+            ),
+          ),
+        ],
+        if (action != null && onAction != null) ...[
+          const SizedBox(height: LuciSpacing.md),
+          Center(
+            child: AdaptiveButton(
+              onPressed: onAction,
+              label: action,
+              style: AdaptiveButtonStyle.plain,
+              minSize: const Size(48, 48),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
@@ -121,14 +181,22 @@ class _AddonScreenState extends ConsumerState<AddonScreen> {
             padding: EdgeInsets.all(LuciSpacing.md),
             child: LuciCardSkeleton(contentLines: 5),
           ),
-          error: (error, _) => LuciMessageState(
+          error: (error, _) => _gatedMessage(
+            context,
+            ref,
+            gate: gate,
+            spec: spec,
             message: gate.explain(context) ?? apiErrorText(context, error),
             action: l10n.retry,
             onAction: () => ref.invalidate(addonProvider(spec)),
           ),
           data: (sections) {
             if (sections.isEmpty) {
-              return LuciMessageState(
+              return _gatedMessage(
+                context,
+                ref,
+                gate: gate,
+                spec: spec,
                 message: gate.explain(context) ?? l10n.addonNotConfigured,
               );
             }

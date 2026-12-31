@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -25,6 +27,69 @@ class _FakeCaps extends CapabilityNotifier {
   Future<void> refresh() async {
     refreshes++;
   }
+}
+
+/// A capability notifier whose post-install refresh can be held in flight
+/// until the test releases it, then flips to an available snapshot.
+class _GatedCaps extends CapabilityNotifier {
+  _GatedCaps(this.initial);
+
+  RouterCapabilities initial;
+  RouterCapabilities? _next;
+  Completer<void>? _refreshGate;
+
+  @override
+  Future<RouterCapabilities> build() async {
+    final next = _next;
+    if (next != null) return next;
+    return initial;
+  }
+
+  @override
+  Future<void> refresh() async {
+    final gate = Completer<void>();
+    _refreshGate = gate;
+    await gate.future;
+    _next = _nextOnRelease;
+    ref.invalidateSelf();
+    await future;
+  }
+
+  RouterCapabilities? _nextOnRelease;
+
+  void release(RouterCapabilities next) {
+    _nextOnRelease = next;
+    _refreshGate?.complete();
+  }
+}
+
+/// A controller whose installAndRefresh runs [_GatedCaps.refresh],
+/// mirroring the real controller's success path.
+class _GatedController extends PackageInstallController {
+  _GatedController(super.ref, this.caps, this.available);
+
+  final _GatedCaps caps;
+  final RouterCapabilities available;
+  bool refreshStarted = false;
+
+  @override
+  Future<PackageInstallRefreshOutcome> installAndRefresh(
+    String package, {
+    RouterSession? session,
+    String? binaryPath,
+  }) async {
+    // The test releases the refresh explicitly to inspect the in-flight
+    // state; until then this awaits the gated refresh.
+    final refresh = caps.refresh();
+    refreshStarted = true;
+    await refresh;
+    return PackageInstallRefreshOutcome(
+      result: _result(PackageInstallOutcomeKind.installed),
+      capabilities: available,
+    );
+  }
+
+  void release(RouterCapabilities next) => caps.release(next);
 }
 
 /// Records the install call and returns a scripted outcome.
@@ -216,20 +281,49 @@ void main() {
     expect(find.text('luci-proto-wireguard installed'), findsOneWidget);
   });
 
-  testWidgets('iOS 26: native alert flow opens the confirmation', (
-    tester,
-  ) async {
+  testWidgets('iOS 26: native alert flow opens the confirmation with title '
+      'and actions; cancelling does not call the controller', (tester) async {
     PlatformUiCapabilities.debugPlatformOverride = TargetPlatform.iOS;
     PlatformUiCapabilities.debugIOSMajorVersionOverride = 26;
-    await _pump(
+    PlatformUiCapabilities.debugNativeIOS26Override = true;
+    const channel = MethodChannel('cn_alert');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    Map<Object?, Object?>? sent;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method != 'show') return null;
+      sent = (call.arguments as Map).cast<Object?, Object?>();
+      return <String, Object?>{'index': 0};
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    final controller = await _pump(
       tester,
       caps: _caps(),
       outcome: _outcome(PackageInstallOutcomeKind.installed),
     );
-    await tester.tap(find.text('Install'));
+    // Tap the native button itself: on iOS 26 the label is inside a
+    // CNButton whose fallback layout can clip the text hit area in tests.
+    await tester.tap(find.byType(AdaptiveButton));
     await tester.pumpAndSettle();
-    expect(find.byType(AdaptiveButton), findsWidgets);
-  });
+    // The plugin's Flutter fallback for CNButton overflows in a test host
+    // with the test font; it is unrelated to the app's layout.
+    tester.takeException();
+
+    expect(sent, isNotNull);
+    expect(sent!['title'], 'Install luci-proto-wireguard?');
+    expect(
+      sent!['message'].toString(),
+      contains('apk add luci-proto-wireguard'),
+    );
+    final actions = (sent!['actions']! as List).cast<Map<Object?, Object?>>();
+    expect(
+      [for (final action in actions) (action['label'], action['style'])],
+      [('Cancel', 'cancel'), ('Install', 'default')],
+    );
+    expect(controller.calls, isEmpty);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.textContaining('Install luci-proto-wireguard?'), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('install success but feature still unavailable shows the '
       'restart/reboot hint and Check again, with no success toast', (
@@ -458,5 +552,118 @@ void main() {
     // Button is not stuck busy: label is Install and tapping works again.
     expect(find.text('Install'), findsOneWidget);
     expect(find.text('Installing…'), findsNothing);
+  });
+
+  testWidgets('install outcome survives a capability refresh in flight', (
+    tester,
+  ) async {
+    PlatformUiCapabilities.debugPlatformOverride = TargetPlatform.android;
+    final missingCaps = _caps().copyWith(
+      wireguardModule: WireGuardModuleState.missing,
+    );
+    final availableCaps = missingCaps.copyWith(
+      wireguardModule: WireGuardModuleState.present,
+    );
+    var installedCalled = 0;
+    final capsNotifier = _GatedCaps(missingCaps);
+    late final _GatedController controller;
+    tester.view
+      ..physicalSize = const Size(1400, 2200)
+      ..devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          capabilitiesProvider.overrideWith(() => capsNotifier),
+          packageInstallControllerProvider.overrideWith((ref) {
+            controller = _GatedController(ref, capsNotifier, availableCaps);
+            return controller;
+          }),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: Consumer(
+              builder: (context, ref, _) {
+                final gate = ref.watch(
+                  featureProvider(RouterFeature.wireguardInspect),
+                );
+                if (gate.available) {
+                  return const Text('feature available');
+                }
+                return PackageInstallAction(
+                  package: 'luci-proto-wireguard',
+                  onInstalled: () => installedCalled++,
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(PackageInstallAction)),
+    );
+    await tester.runAsync(() => container.read(capabilitiesProvider.future));
+    await tester.pumpAndSettle();
+    expect(find.byType(PackageInstallAction), findsOneWidget);
+
+    await tester.tap(find.text('Install'));
+    await tester.pumpAndSettle();
+    await tester.tap(dialogInstall);
+    await tester.pump();
+    await tester.pump();
+    expect(controller.refreshStarted, isTrue);
+    // While the refresh is in flight the gate keeps its previous verdict,
+    // so the action (and its outcome) is not torn down mid-refresh.
+    expect(find.byType(PackageInstallAction), findsOneWidget);
+    controller.release(availableCaps);
+    await tester.pumpAndSettle();
+
+    expect(installedCalled, 1);
+    expect(find.text('feature available'), findsOneWidget);
+    expect(find.text('luci-proto-wireguard installed'), findsOneWidget);
+  });
+
+  testWidgets('unsupported with a known manager offers the manager command, '
+      'not the unavailable helper', (tester) async {
+    PlatformUiCapabilities.debugPlatformOverride = TargetPlatform.android;
+    final controller = await _pump(
+      tester,
+      caps: _caps(),
+      outcome: _outcome(
+        PackageInstallOutcomeKind.unsupported,
+        message: 'file.exec: not found',
+      ),
+    );
+    await tester.tap(find.text('Install'));
+    await tester.pumpAndSettle();
+    await tester.tap(dialogInstall);
+    await tester.pumpAndSettle();
+    expect(controller.calls, ['luci-proto-wireguard']);
+    expect(find.text('apk add luci-proto-wireguard'), findsOneWidget);
+    expect(find.textContaining('package-manager-call'), findsNothing);
+  });
+
+  testWidgets('a timed-out install reports an uncertain outcome with Check '
+      'again guidance, not a definite failure', (tester) async {
+    PlatformUiCapabilities.debugPlatformOverride = TargetPlatform.android;
+    await _pump(
+      tester,
+      caps: _caps(),
+      outcome: _outcome(
+        PackageInstallOutcomeKind.uncertain,
+        message: 'receive timeout',
+      ),
+    );
+    await tester.tap(find.text('Install'));
+    await tester.pumpAndSettle();
+    await tester.tap(dialogInstall);
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('timed out before the router replied'),
+      findsOneWidget,
+    );
+    expect(find.text('Check again'), findsOneWidget);
+    expect(find.textContaining('Could not install'), findsNothing);
   });
 }

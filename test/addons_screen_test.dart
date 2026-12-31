@@ -139,4 +139,23 @@ void main() {
         .toList();
     expect(tiles.every((t) => t.enabled), isTrue);
   });
+
+  testWidgets('gated AddonScreen destinations carry the Install action', (
+    tester,
+  ) async {
+    PlatformUiCapabilities.debugPlatformOverride = TargetPlatform.android;
+    await _pumpAddons(
+      tester,
+      gates: {
+        RouterFeature.sqm: const FeatureAvailability.unavailable(
+          UnavailableReason.missingPackage,
+          requiredPackage: 'sqm-scripts',
+        ),
+      },
+    );
+    // Tap the tile (opens the gated add-on screen).
+    await tester.tap(find.text('SQM / QoS'));
+    await tester.pumpAndSettle();
+    expect(find.text('Install'), findsOneWidget);
+  });
 }

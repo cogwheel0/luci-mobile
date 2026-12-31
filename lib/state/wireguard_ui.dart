@@ -97,6 +97,7 @@ class WireGuardPeerView {
     this.persistentKeepalive,
     this.disabled = false,
     this.connected = false,
+    this.statusKnown = true,
     this.liveOnly = false,
   });
 
@@ -118,6 +119,11 @@ class WireGuardPeerView {
 
   /// Live status says the peer recently completed a handshake.
   final bool connected;
+
+  /// Whether live status is available for this peer. False after a failed
+  /// live read, when [connected] and [lastHandshake] are unknown rather than
+  /// "disconnected" and "never".
+  final bool statusKnown;
 
   /// The peer was reported by the kernel but has no matching UCI section.
   final bool liveOnly;
@@ -161,16 +167,30 @@ final wireGuardOverviewProvider = Provider<AsyncValue<WireGuardOverview>>((
   final tunnels = ref.watch(wireguardTunnelsProvider);
   final live = ref.watch(wireguardLiveProvider).value;
   final liveError = live?.error;
+  final nowSeconds = ref.watch(wireGuardNowSecondsProvider)();
   return tunnels.when(
     data: (list) => AsyncValue.data(
       WireGuardOverview(
-        tunnels: [for (final t in list) _toView(t)],
+        tunnels: [
+          for (final t in list)
+            _toView(
+              t,
+              nowSeconds: nowSeconds,
+              liveStatusUnavailable: live?.unavailable ?? false,
+            ),
+        ],
         liveStatusError: liveError,
       ),
     ),
     loading: () => const AsyncValue.loading(),
     error: (error, stack) => AsyncValue.error(error, stack),
   );
+});
+
+/// Current time in epoch seconds, used to decide whether a peer's last
+/// handshake is recent enough to count as connected. Overridable in tests.
+final wireGuardNowSecondsProvider = Provider<int Function()>((ref) {
+  return () => DateTime.now().millisecondsSinceEpoch ~/ 1000;
 });
 
 /// Per-tunnel view, for the detail screen.
@@ -203,14 +223,21 @@ void invalidateWireGuard(dynamic ref) {
   ref.invalidate(wireguardTunnelsProvider);
 }
 
-WireGuardTunnelView _toView(WireGuardTunnel tunnel) {
+WireGuardTunnelView _toView(
+  WireGuardTunnel tunnel, {
+  required int nowSeconds,
+  required bool liveStatusUnavailable,
+}) {
   final live = tunnel.live;
   final liveAvailable = live != null;
+  final unavailable = tunnel.liveUnavailable || liveStatusUnavailable;
   return WireGuardTunnelView(
     name: tunnel.name,
     description: tunnel.description,
     addresses: tunnel.addresses,
-    listenPort: tunnel.effectiveListenPort,
+    // An unconfigured port stays unknown (null) instead of showing the
+    // implicit 51820 default.
+    listenPort: tunnel.listenPortKnown ? tunnel.effectiveListenPort : null,
     publicKey: tunnel.effectivePublicKey,
     privateKeySet:
         tunnel.privateKey != null && tunnel.privateKey!.trim().isNotEmpty,
@@ -219,16 +246,29 @@ WireGuardTunnelView _toView(WireGuardTunnel tunnel) {
     // Without it, a successful live read that omitted the interface means it
     // is down; a failed live read leaves the status unknown.
     up: liveAvailable,
-    statusKnown: liveAvailable || !tunnel.liveUnavailable,
+    statusKnown: liveAvailable || !unavailable,
     liveStatusAvailable: liveAvailable,
-    liveStatusUnavailable: tunnel.liveUnavailable,
-    fwmark: live?.fwmark ?? tunnel.fwmark,
+    liveStatusUnavailable: unavailable,
+    // With live data present, its value (including null for an explicit
+    // `off`) wins; only fall back to UCI when there is no live instance.
+    fwmark: live != null ? live.fwmark : tunnel.fwmark,
     mtu: tunnel.mtu,
-    peers: [for (final p in tunnel.peers) _peerToView(p)],
+    peers: [
+      for (final p in tunnel.peers)
+        _peerToView(
+          p,
+          nowSeconds: nowSeconds,
+          liveStatusKnown: liveAvailable || !unavailable,
+        ),
+    ],
   );
 }
 
-WireGuardPeerView _peerToView(WireGuardPeerStatus peer) {
+WireGuardPeerView _peerToView(
+  WireGuardPeerStatus peer, {
+  required int nowSeconds,
+  required bool liveStatusKnown,
+}) {
   final handshakeEpoch = peer.lastHandshake;
   final DateTime? handshake = handshakeEpoch != null && handshakeEpoch > 0
       ? DateTime.fromMillisecondsSinceEpoch(handshakeEpoch * 1000)
@@ -243,7 +283,8 @@ WireGuardPeerView _peerToView(WireGuardPeerStatus peer) {
     txBytes: peer.transferTx,
     persistentKeepalive: peer.effectivePersistentKeepalive,
     disabled: peer.disabled,
-    connected: peer.hasHandshake,
+    connected: liveStatusKnown && peer.isConnectedAt(nowSeconds),
+    statusKnown: liveStatusKnown,
     liveOnly: peer.origin == WireGuardPeerOrigin.liveOnly,
   );
 }
