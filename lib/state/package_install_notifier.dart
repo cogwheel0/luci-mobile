@@ -162,7 +162,10 @@ class PackageInstallController {
     // The WireGuard module probe is authoritative separately from the ACL
     // map: if it still says the module is missing, the feature isn't ready.
     if (package == wireguardPackage &&
-        caps.wireguardModule == WireGuardModuleState.missing) {
+        (caps.wireguardModule == WireGuardModuleState.missing ||
+            caps.wireguardModule == WireGuardModuleState.unknown ||
+            caps.wireguardModule == WireGuardModuleState.probeFailed)) {
+      // An inconclusive probe is not evidence the package became available.
       return true;
     }
     return false;

@@ -939,7 +939,7 @@ class RealApiService implements IApiService {
       'jsonrpc': '2.0',
       'id': 1,
       'method': 'list',
-      'params': [sysauth],
+      'params': <String>[],
     };
     try {
       final response = await client.post(
@@ -976,14 +976,21 @@ class RealApiService implements IApiService {
         );
       }
       final result = decoded['result'];
-      if (result is! Map) {
+      // With empty params LuCI returns the object names as a nested array:
+      // `result: [[name, name, ...]]`. (A map is accepted too because older
+      // LuCI / the raw `/ubus` endpoint returns an object-name map.)
+      if (result is Map) {
+        return {for (final key in result.keys) key.toString()};
+      }
+      final names = result is List && result.isNotEmpty ? result[0] : null;
+      if (names is! List) {
         throw const RpcException(
           object: 'ubus',
           method: 'list',
           detail: 'invalid response',
         );
       }
-      return {for (final key in result.keys) key.toString()};
+      return {for (final name in names) name.toString()};
     } on DioException catch (e, stack) {
       Logger.exception('ubus list failed', e, stack);
       rethrow;

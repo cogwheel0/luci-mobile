@@ -343,4 +343,50 @@ void main() {
       expect(result, isNull);
     });
   });
+
+  group('ubusListObjects', () {
+    test(
+      'sends method list with empty params and reads LuCI nested names',
+      () async {
+        final (host, requests) = await _serve([
+          ['uci', 'luci.wireguard', 'system'],
+        ]);
+        final objects = await RealApiService().ubusListObjects(
+          ipAddress: host,
+          sysauth: 'token',
+          useHttps: false,
+        );
+        expect(objects, {'uci', 'luci.wireguard', 'system'});
+        expect(requests.single['method'], 'list');
+        // `params` must be empty: the names are in the reply. Passing the
+        // session token would ask for an object named after the token and
+        // yield an empty map.
+        expect(requests.single['params'], isEmpty);
+      },
+    );
+
+    test('nested reply without luci.wireguard lacks the name', () async {
+      final (host, _) = await _serve([
+        ['uci', 'system'],
+      ]);
+      final objects = await RealApiService().ubusListObjects(
+        ipAddress: host,
+        sysauth: 'token',
+        useHttps: false,
+      );
+      expect(objects.contains('luci.wireguard'), isFalse);
+    });
+
+    test('unexpected reply shape is rejected, not read as empty', () async {
+      final (host, _) = await _serve('not-a-list-or-map');
+      await expectLater(
+        RealApiService().ubusListObjects(
+          ipAddress: host,
+          sysauth: 'token',
+          useHttps: false,
+        ),
+        throwsA(isA<RpcException>()),
+      );
+    });
+  });
 }

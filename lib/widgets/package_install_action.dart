@@ -342,7 +342,11 @@ class _PackageInstallActionState extends ConsumerState<PackageInstallAction> {
       }
     }
     if (package == wireguardPackage &&
-        caps.wireguardModule == WireGuardModuleState.missing) {
+        (caps.wireguardModule == WireGuardModuleState.missing ||
+            caps.wireguardModule == WireGuardModuleState.unknown ||
+            caps.wireguardModule == WireGuardModuleState.probeFailed)) {
+      // An inconclusive module probe is not evidence of a successful
+      // install: keep the outcome uncertain until a conclusive probe.
       return true;
     }
     return false;

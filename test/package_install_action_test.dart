@@ -18,6 +18,9 @@ class _FakeCaps extends CapabilityNotifier {
   _FakeCaps(this.caps);
 
   RouterCapabilities caps;
+
+  /// When set, the next refresh publishes this snapshot as the new state.
+  RouterCapabilities? next;
   int refreshes = 0;
 
   @override
@@ -26,6 +29,11 @@ class _FakeCaps extends CapabilityNotifier {
   @override
   Future<void> refresh() async {
     refreshes++;
+    final published = next;
+    if (published != null) {
+      next = null;
+      state = AsyncValue.data(published);
+    }
   }
 }
 
@@ -703,13 +711,20 @@ void main() {
   testWidgets('Install stays disabled after an uncertain outcome until Check '
       'again resolves it', (tester) async {
     PlatformUiCapabilities.debugPlatformOverride = TargetPlatform.android;
+    final missingCaps = _caps().copyWith(
+      wireguardModule: WireGuardModuleState.missing,
+    );
+    final presentCaps = _caps().copyWith(
+      wireguardModule: WireGuardModuleState.present,
+    );
     final controller = await _pump(
       tester,
-      caps: _caps(),
+      caps: missingCaps,
       outcome: _outcome(
         PackageInstallOutcomeKind.uncertain,
         message: 'receive timeout',
       ),
+      onCaps: (caps) => caps.next = presentCaps,
     );
     await tester.tap(find.text('Install'));
     await tester.pumpAndSettle();
@@ -725,7 +740,8 @@ void main() {
     expect(installButton.onPressed, isNull);
     expect(find.text('Check again'), findsOneWidget);
 
-    // Check again re-probes and re-enables Install once the outcome is known.
+    // Check again re-probes and re-enables Install once a conclusive module
+    // state confirms the install.
     await tester.tap(find.text('Check again'));
     await tester.pumpAndSettle();
     final afterButton = tester.widget<AdaptiveButton>(
